@@ -12,6 +12,16 @@ improvements to test:
     so the benefit from multiple hash maps is likely very small and the downside of higher memory usage outweighs it)
 */
 
+/*
+features left to add:
+    - client side abstractions for trading bots
+    - terminal commands for users
+    - relaying trades and other stock info via udp
+    - support for other order types like market orders
+    - not sure if the current in-memory approach is what i want so maybe database for accounts
+*/
+
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <boost/asio.hpp>
@@ -20,11 +30,12 @@ improvements to test:
 #include <iostream>
 #include <queue>
 #include <unordered_map>
-
-static_assert(std::endian::native == std::endian::little);
+#include <vector>
 
 constexpr const char* IP_ADDRESS = "127.0.0.1";
 constexpr std::uint32_t PORT = 9000;
+
+constexpr std::uint32_t NULL_IDX = UINT32_MAX;
 
 constexpr std::uint32_t MAX_ACCOUNTS = 10000;
 constexpr std::uint32_t MAX_SESSIONS = 1000;
@@ -102,7 +113,7 @@ struct Account {
     std::uint64_t password = 0;
     std::uint64_t balance = 0;
     std::uint64_t shares = 0;
-    std::uint32_t session_idx = -1;
+    std::uint32_t session_idx = NULL_IDX;
 };
 std::array<Account, MAX_ACCOUNTS> accounts;
 std::uint32_t accounts_size = 0;
@@ -114,21 +125,21 @@ struct ClientSession {
     std::queue<Message> write_buffers;
     bool active = false;
     std::uint32_t pending = 0; // the number of pending callbacks in the session
-    std::uint32_t account_idx = -1;
+    std::uint32_t account_idx = NULL_IDX;
 };
 std::array<ClientSession, MAX_SESSIONS> sessions;
 std::vector<std::uint32_t> free_session_slots;
 
 struct OrderNode {
-    std::uint32_t prev = -1;
-    std::uint32_t next = -1;
+    std::uint32_t prev = NULL_IDX;
+    std::uint32_t next = NULL_IDX;
     std::uint32_t account_idx;
     std::uint32_t request_id;
     std::uint32_t price;
     std::uint32_t quantity;
 };
 struct OrderLinkedList {
-    std::uint32_t head_idx = -1;
+    std::uint32_t head_idx = NULL_IDX;
     std::uint32_t tail_idx;
 };
 std::array<OrderNode, MAX_BUY_ORDERS> buy_orders;
@@ -267,9 +278,9 @@ void close_session(std::uint32_t session_idx) {
     if (!s.active) 
         return;
     s.active = false;
-    if (s.account_idx != -1) {
-        accounts[s.account_idx].session_idx = -1;
-        s.account_idx = -1;
+    if (s.account_idx != NULL_IDX) {
+        accounts[s.account_idx].session_idx = NULL_IDX;
+        s.account_idx = NULL_IDX;
     }
     boost::system::error_code ignored;
     s.sock.shutdown(TCPSocket::shutdown_both, ignored);
@@ -311,7 +322,7 @@ void handle_open_account_msg(std::uint32_t session_idx, Message& msg) {
 
 void handle_login_msg(std::uint32_t session_idx, Message& msg) {
     ClientSession &s = sessions[session_idx];
-    if (s.account_idx != -1) {
+    if (s.account_idx != NULL_IDX) {
         write_msg(session_idx, FAILURE);
         return;
     }
@@ -324,7 +335,7 @@ void handle_login_msg(std::uint32_t session_idx, Message& msg) {
     auto entry = user_id_to_account_idx.find(user_id);
     if (entry == user_id_to_account_idx.end() ||
         accounts[entry->second].password != password ||
-        accounts[entry->second].session_idx != -1) {
+        accounts[entry->second].session_idx != NULL_IDX) {
         write_msg(session_idx, FAILURE);
         return;
     }
@@ -336,12 +347,12 @@ void handle_login_msg(std::uint32_t session_idx, Message& msg) {
 
 void handle_logout_msg(std::uint32_t session_idx, Message&) {
     ClientSession &s = sessions[session_idx];
-    if (s.account_idx == -1) {
+    if (s.account_idx == NULL_IDX) {
         write_msg(session_idx, FAILURE);
         return;
     }
-    accounts[s.account_idx].session_idx = -1;
-    s.account_idx = -1;
+    accounts[s.account_idx].session_idx = NULL_IDX;
+    s.account_idx = NULL_IDX;
     write_msg(session_idx, SUCCESS);
 }
 
@@ -351,7 +362,7 @@ void handle_close_session_msg(std::uint32_t session_idx, Message&) {
 
 void handle_deposit_cash_msg(std::uint32_t session_idx, Message& msg) {
     ClientSession& s = sessions[session_idx];
-    if (s.account_idx == -1) {
+    if (s.account_idx == NULL_IDX) {
         write_msg(session_idx, FAILURE);
         return;
     }
@@ -367,7 +378,7 @@ void handle_deposit_cash_msg(std::uint32_t session_idx, Message& msg) {
 
 void handle_deposit_shares_msg(std::uint32_t session_idx, Message& msg) {
     ClientSession& s = sessions[session_idx];
-    if (s.account_idx == -1) {
+    if (s.account_idx == NULL_IDX) {
         write_msg(session_idx, FAILURE);
         return;
     }
@@ -393,7 +404,7 @@ void handle_buy_msg(std::uint32_t session_idx, Message& msg) {
 
     ClientSession &s = sessions[session_idx];
 
-    if (s.account_idx == -1) {
+    if (s.account_idx == NULL_IDX) {
         msg[0] = FAILURE_CODE;
         write_msg(session_idx, msg);
         return;
@@ -469,7 +480,7 @@ void handle_buy_msg(std::uint32_t session_idx, Message& msg) {
         std::memcpy(msg.data() + 12, &fill_quantity, 4);
         write_msg(session_idx, msg);
 
-        if (seller.session_idx != -1) {
+        if (seller.session_idx != NULL_IDX) {
             std::memcpy(FILL_SELL_TEMPLATE.data() + 4, &rest_o.request_id, 4);
             std::memcpy(FILL_SELL_TEMPLATE.data() + 8, &best_ask, 4);
             std::memcpy(FILL_SELL_TEMPLATE.data() + 12, &fill_quantity, 4);
@@ -479,7 +490,7 @@ void handle_buy_msg(std::uint32_t session_idx, Message& msg) {
         if (rest_o.quantity == 0) {
             std::uint32_t rest_o_idx = rest_o_ll.head_idx;
             if (rest_o_ll.head_idx == rest_o_ll.tail_idx) {
-                rest_o_ll.head_idx = -1;
+                rest_o_ll.head_idx = NULL_IDX;
                 clear_asks_bit(best_ask);
             } else {
                 rest_o_ll.head_idx = rest_o.next;
@@ -497,7 +508,7 @@ void handle_buy_msg(std::uint32_t session_idx, Message& msg) {
     free_buy_order_slots.pop_back();
     buy_order_id_to_idx.insert({order_id, order_idx});
     OrderLinkedList &order_ll = buy_price_level_to_order_ll[o.price];
-    if (order_ll.head_idx == -1) {
+    if (order_ll.head_idx == NULL_IDX) {
         order_ll.head_idx = order_idx;
         order_ll.tail_idx = order_idx;
         set_bids_bit(o.price);
@@ -515,9 +526,9 @@ void handle_buy_msg(std::uint32_t session_idx, Message& msg) {
 }
 
 std::uint32_t get_best_ask() {
-    std::uint32_t l3 = __builtin_ctzll(L3_SELL_BITMAP);
-    std::uint32_t l2 = l3 * 64 + __builtin_ctzll(L2_SELL_BITMAP[l3]);
-    std::uint32_t l1 = l2 * 64 + __builtin_ctzll(L1_SELL_BITMAP[l2]);
+    std::uint32_t l3 = std::countr_zero(L3_SELL_BITMAP);
+    std::uint32_t l2 = l3 * 64 + std::countr_zero(L2_SELL_BITMAP[l3]);
+    std::uint32_t l1 = l2 * 64 + std::countr_zero(L1_SELL_BITMAP[l2]);
     return l1;
 }
 
@@ -562,7 +573,7 @@ void handle_sell_msg(std::uint32_t session_idx, Message& msg) {
 
     ClientSession &s = sessions[session_idx];
 
-    if (s.account_idx == -1) {
+    if (s.account_idx == NULL_IDX) {
         msg[0] = FAILURE_CODE;
         write_msg(session_idx, msg);
         return;
@@ -636,7 +647,7 @@ void handle_sell_msg(std::uint32_t session_idx, Message& msg) {
         std::memcpy(msg.data() + 12, &fill_quantity, 4);
         write_msg(session_idx, msg);
 
-        if (buyer.session_idx != -1) {
+        if (buyer.session_idx != NULL_IDX) {
             std::memcpy(FILL_BUY_TEMPLATE.data() + 4, &rest_o.request_id, 4);
             std::memcpy(FILL_BUY_TEMPLATE.data() + 8, &best_bid, 4);
             std::memcpy(FILL_BUY_TEMPLATE.data() + 12, &fill_quantity, 4);
@@ -646,7 +657,7 @@ void handle_sell_msg(std::uint32_t session_idx, Message& msg) {
         if (rest_o.quantity == 0) {
             std::uint32_t rest_o_idx = rest_o_ll.head_idx;
             if (rest_o_ll.head_idx == rest_o_ll.tail_idx) {
-                rest_o_ll.head_idx = -1;
+                rest_o_ll.head_idx = NULL_IDX;
                 clear_bids_bit(best_bid);
             } else {
                 rest_o_ll.head_idx = rest_o.next;
@@ -664,7 +675,7 @@ void handle_sell_msg(std::uint32_t session_idx, Message& msg) {
     free_sell_order_slots.pop_back();
     sell_order_id_to_idx.insert({order_id, order_idx});
     OrderLinkedList &order_ll = sell_price_level_to_order_ll[o.price];
-    if (order_ll.head_idx == -1) {
+    if (order_ll.head_idx == NULL_IDX) {
         order_ll.head_idx = order_idx;
         order_ll.tail_idx = order_idx;
         set_asks_bit(o.price);
@@ -682,9 +693,9 @@ void handle_sell_msg(std::uint32_t session_idx, Message& msg) {
 }
 
 std::uint32_t get_best_bid() {
-    std::uint32_t l3 = 63 - __builtin_clzll(L3_BUY_BITMAP);
-    std::uint32_t l2 = l3 * 64 + 63 - __builtin_clzll(L2_BUY_BITMAP[l3]);
-    std::uint32_t l1 = l2 * 64 + 63 - __builtin_clzll(L1_BUY_BITMAP[l2]);
+    std::uint32_t l3 = 63 - std::countl_zero(L3_BUY_BITMAP);
+    std::uint32_t l2 = l3 * 64 + 63 - std::countl_zero(L2_BUY_BITMAP[l3]);
+    std::uint32_t l1 = l2 * 64 + 63 - std::countl_zero(L1_BUY_BITMAP[l2]);
     return l1;
 }
 
@@ -719,7 +730,7 @@ void clear_bids_bit(std::uint32_t price) {
 
 void handle_cancel_buy_msg(std::uint32_t session_idx, Message& msg) {
     ClientSession &s = sessions[session_idx];
-    if (s.account_idx == -1) {
+    if (s.account_idx == NULL_IDX) {
         msg[0] = CANCEL_BUY_FAILURE_CODE;
         write_msg(session_idx, msg);
         return;
@@ -740,7 +751,7 @@ void handle_cancel_buy_msg(std::uint32_t session_idx, Message& msg) {
     OrderLinkedList &order_ll = buy_price_level_to_order_ll[o.price];
 
     if (order_idx == order_ll.head_idx && order_idx == order_ll.tail_idx) {
-        order_ll.head_idx = -1;
+        order_ll.head_idx = NULL_IDX;
         clear_bids_bit(o.price);
     } else if (order_idx == order_ll.head_idx) {
         order_ll.head_idx = o.next;
@@ -762,7 +773,7 @@ void handle_cancel_buy_msg(std::uint32_t session_idx, Message& msg) {
 
 void handle_cancel_sell_msg(std::uint32_t session_idx, Message& msg) {
     ClientSession &s = sessions[session_idx];
-    if (s.account_idx == -1) {
+    if (s.account_idx == NULL_IDX) {
         msg[0] = CANCEL_SELL_FAILURE_CODE;
         write_msg(session_idx, msg);
         return;
@@ -783,7 +794,7 @@ void handle_cancel_sell_msg(std::uint32_t session_idx, Message& msg) {
     OrderLinkedList &order_ll = sell_price_level_to_order_ll[o.price];
 
     if (order_idx == order_ll.head_idx && order_idx == order_ll.tail_idx) {
-        order_ll.head_idx = -1;
+        order_ll.head_idx = NULL_IDX;
         clear_asks_bit(o.price);
     } else if (order_idx == order_ll.head_idx) {
         order_ll.head_idx = o.next;

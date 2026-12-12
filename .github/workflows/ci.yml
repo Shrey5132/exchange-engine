@@ -1,20 +1,48 @@
 name: Build and test
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: ${{ matrix.os }} / ${{ matrix.mode }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
-        sanitizers: ["OFF", "ON"]
+        os: [ubuntu-latest, macos-15, windows-2022]
+        mode: [normal, sanitize]
+        include:
+          - mode: normal
+            flags: ""
+          - mode: sanitize
+            flags: "--sanitize"
     steps:
       - uses: actions/checkout@v4
-      - name: Install Boost
-        run: sudo apt-get update && sudo apt-get install -y libboost-dev
-      - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_SANITIZERS=${{ matrix.sanitizers }}
-      - name: Build
-        run: cmake --build build --parallel 2
-      - name: Test
-        run: ctest --test-dir build --output-on-failure
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check Windows package manager bootstrap
+        if: runner.os == 'Windows'
+        run: python -c "import project; project.ensure_windows_package_manager()"
+      - name: Setup and build
+        run: python project.py setup ${{ matrix.flags }}
+      - name: Repeat setup to check reuse
+        run: python project.py setup --no-install ${{ matrix.flags }}
+      - name: Check setup, paths, test selection, errors and server launch
+        run: python tests/check_project_workflow.py ${{ matrix.flags }}
+      - name: Run all server tests
+        run: python project.py test ${{ matrix.flags }}
+      - name: Save test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}-${{ matrix.mode }}
+          path: |
+            build/Testing/Temporary/
+            build/test-results/
+            build/project-run-check.log
+            build-sanitize/Testing/Temporary/
+            build-sanitize/test-results/
+            build-sanitize/project-run-check.log
+          if-no-files-found: ignore

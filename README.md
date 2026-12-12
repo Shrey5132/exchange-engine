@@ -1,8 +1,22 @@
 # Exchange Engine
 
+## What it is
+
 A single-instrument limit order matching server written in C++20. Clients connect over TCP, authenticate, deposit simulated cash or shares, place buy/sell orders, and cancel resting orders.
 
-This is a learning project focused on matching, order-book data structures, account settlement, and asynchronous socket programming. It uses structs and free functions, with the server implementation kept in one file so the flow is easy to follow. Latency has not been benchmarked.
+## Motivation
+
+This project is a personal rebuild and extension of the exchange engine from our original NUS Orbital team project [O(1) Exchange](https://github.com/O-1-Exchange/o1-exchange-engine), with a stronger focus on understanding the implementation and exploring trading systems in depth.
+
+Although I learned a lot from the original project, I was unhappy with how heavily we relied on AI, especially in the second half. Attempts to understand or refine the code often resulted in hundreds of lines being added or rewritten, making it harder to develop a stable understanding of the system. Some features also grew beyond their intended role—the comparison between `CURRENT` and `LEGACY` implementations, for example, became a larger focus than I had originally envisioned.
+
+Working in a team meant balancing different priorities. Orbital also required both a frontend and a backend, so we spent considerable effort on application features outside my main interest: how an exchange processes orders correctly and efficiently.
+
+This rebuild gives me space to pursue those questions directly. I want to deepen my understanding of C++, its standard library, socket programming, and the tradeoffs involved in low-latency systems. I still use AI for explanations, reviews, and implementation assistance, but my goal is to understand the entire codebase and develop the judgment to make and evaluate changes independently.
+
+The intended direction is a terminal-based trading platform, with a protocol that bots can use directly. Raw TCP avoids the WebSocket handshake and framing overhead, though any practical latency advantage needs to be measured. Eventually, I would like the platform to support experimentation with trading strategies and automated clients.
+
+For this version, I also want performance work to be systematic: establish reproducible benchmarks, measure proposed optimisations, and document improvements and regressions rather than assume that a change is faster. Beyond performance, I want to explore additional order types, more complete execution and account reporting, and other features that make the engine a more capable trading system.
 
 ## Features
 
@@ -15,57 +29,35 @@ This is a learning project focused on matching, order-book data structures, acco
 - Multiple clients, fixed 16-byte messages, asynchronous reads/writes, and bounded outgoing queues.
 - Preallocated order-node pools, linked lists per price, and three-level bitmaps for finding the best bid/ask.
 
-## Build and run
+## Setup and run
 
-Requirements: a C++20 compiler, CMake 3.20+, Boost 1.74+, and a little-endian machine. Python 3.9+ is needed for the integration tests. The current setup targets macOS/Linux.
-
-On macOS with Homebrew:
-
-```sh
-brew install cmake boost
-```
-
-On Ubuntu/Debian:
+1. Install **Python 3.9+** if not already installed. If your system calls Python `python3` or `py`, use that instead of `python` in all the following terminal commands.
+2. Clone this repository locally.
+3. In the `exchange-engine` directory, run:
 
 ```sh
-sudo apt-get install build-essential cmake libboost-dev python3
+python project.py setup # install required software if not present + set up environment + build server
+python project.py setup --sanitize # additionally required if working with sanitized builds
 ```
 
-Build and run:
+4. Build, run and/or test.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-./build/server
+python project.py build # build server
+python project.py run # build + start server
+
+python project.py test # build and run all tests in all test suites
+python project.py test --list # list all test suites and scenarios
+python project.py test test_suite_name # build and run all tests in a test suite
+python project.py test test_suite_name --list # list all scenarios in a test suite
+python project.py test test_suite_name --case scenario_name # build and run a scenario in a test suite
 ```
 
-The server listens on **127.0.0.1:9000**. It stays quiet until handling an error or capacity condition. Stop it with Ctrl+C. State is in memory and is lost when the process exits. If CMake cannot locate a custom Boost installation, pass its prefix with `-DCMAKE_PREFIX_PATH=/path/to/prefix`.
+Add `--sanitize` to the end of any command to instead make it work with a sanitized build. The builds are stored separately so commands for sanitized and unsanitized builds do not interfere.
 
-## Tests
+The server listens on `127.0.0.1:9000`. Stop it with Ctrl+C before setup, rebuilding, or running tests. State is held in memory and lost when the server exits.
 
-Stop any running server on port 9000 before testing:
-
-```sh
-ctest --test-dir build --output-on-failure
-```
-
-For AddressSanitizer and UndefinedBehaviorSanitizer:
-
-```sh
-cmake -S . -B build-sanitize -DCMAKE_BUILD_TYPE=Debug -DENABLE_SANITIZERS=ON
-cmake --build build-sanitize --parallel
-ctest --test-dir build-sanitize --output-on-failure
-```
-
-The tests cover matching, reservations/refunds, both cancellation sides, fragmented/pipelined frames, authentication, offline orders, disconnects, and node reuse. The end-to-end suite includes 32 connected clients, 1,100 accepted-connection disconnect cycles, and 2,500 seeded randomized commands checked against an independent account/order-book model. A separate regression test repeatedly resets connections during acceptance and verifies that new and existing clients stay responsive.
-
-Python tests launch fresh server processes and communicate through real sockets. Results and server logs are written under `build/test-results/`. These are correctness checks, not latency measurements. The focused C++ tests include `server.cpp` with its entry point renamed to access internal state without changing the server's interface.
-
-Run the socket suite directly with:
-
-```sh
-python3 tests/test_server.py ./build/server --output-dir build/test-results/manual
-```
+Normal builds use Release optimisations. Sanitizer builds use Debug settings with AddressSanitizer on Windows/MSVC, and AddressSanitizer plus UndefinedBehaviorSanitizer on macOS/Linux. Use normal builds for latency measurements.
 
 ## Architecture
 
@@ -77,7 +69,11 @@ The best-price bitmap selects a nonempty price level. Orders at that level form 
 
 ## Wire protocol
 
-Every message is **16 bytes**, without delimiters. All integer fields are unsigned and little-endian. Prices are in cents. Cash is in cents; shares and quantities are whole units. All unused request bytes should be zero.
+Every message is **16 bytes**, without delimiters. Integer fields are unsigned. Prices are in cents. Cash is in cents; shares and quantities are whole units. All unused request bytes should be zero.
+
+Multi-byte integer fields use the **server host's native byte order**: the wire protocol is little-endian on a little-endian server and big-endian on a big-endian server. The server copies integer bytes directly without endian conversion. Clients must use the server's byte order when encoding requests and decoding replies, regardless of their own machine's byte order. Byte order is not negotiated over the connection; message sizes and field offsets stay the same.
+
+The Python tests launch the server on the same machine and use native-endian packing/unpacking (`struct` formats with `=` and `sys.byteorder`), so they automatically match a little-endian or big-endian local server. Field sizes and explicit padding remain fixed. Big-endian execution has not yet been verified on a real or emulated big-endian target.
 
 Commands and replies have separate type namespaces, so their numeric codes overlap.
 
@@ -114,7 +110,7 @@ Order request IDs must be unique among an account's currently resting orders on 
 
 Order-related replies retain the request ID at bytes 4–7. Price and quantity, where present, occupy bytes 8–11 and 12–15. Generic authentication/deposit replies contain only the type and zeros. Order rejections generally echo the request fields. A fill is sent per matched resting order to each connected participant. Fully filled incoming orders finish with their last fill; there is no extra success message. Offline notifications are skipped and are not replayed.
 
-The packing helpers in `tests/test_server.py` show how to construct requests and decode the expected responses.
+The packing helpers in `tests/test_network_support.py` define the message layout; `tests/test_server.py` shows example conversations with the server.
 
 ## Current limits
 
@@ -122,18 +118,44 @@ The packing helpers in `tests/test_server.py` show how to construct requests and
 - Prices from 1 to 99,999 cents; positive 32-bit quantities; 64-bit account balances and share holdings.
 - Up to 10,000 accounts, 1,000 sessions, and 100,000 resting orders per side.
 - A full order pool rejects new orders on that side even if they could immediately fill.
-- An outgoing queue reaching 100 messages causes disconnection. One large sweep can trigger this even for a client that reads promptly, because matching finishes before write callbacks resume. Settlement continues after disconnection.
+- Trying to enqueue a reply when 100 messages are already queued causes disconnection. One large sweep can trigger this even for a client that reads promptly, because matching finishes before write callbacks resume. Settlement continues after disconnection.
 - Credentials are numeric values transmitted without encryption and stored directly in memory. Deposits are trusted simulation inputs, with bounded amounts assumed. This is a local simulation, not a production exchange or secure account service.
+
+## Improvements to test
+
+These are experiments to benchmark, not assumed performance improvements:
+
+- Batch socket reads and writes.
+- Compare `std::queue` with `boost::circular_buffer` for outgoing messages.
+- Compare `std::unordered_map` with `absl::flat_hash_map` for account lookup and order lookup separately.
+- Identify and remove hot-path allocations, including those in queues, hash maps, and socket operations.
+- Measure the effects of struct packing on memory use and access speed.
+- Compare one order lookup map across price levels with a map per price level. Orders tend to concentrate at competitive prices, so separate maps may cost more memory without much benefit.
+
+## Features to add
+
+- Client-side abstractions for trading bots.
+- Terminal commands for human users.
+- Trade and market-data distribution over UDP.
+- Additional order types, such as market orders.
+- Evaluate persistent account storage instead of keeping everything in memory.
 
 ## Layout
 
 ```text
-server.cpp                  Server, protocol, accounts, matching and order books
-CMakeLists.txt              C++20 build, test targets and sanitizer option
-tests/test_server.py        Multi-client socket tests and reference model
-tests/test_accept_reset.py  Accept-loop reset regression
-tests/test_matching.cpp     Focused matching/accounting checks
-tests/test_cancel_replies.cpp  Cancellation reply checks
-tests/test_support.hpp      Shared C++ test fixture
-.github/workflows/ci.yml    Linux build/test jobs with and without sanitizers
+server.cpp                      Server, protocol, accounts, matching and order books
+project.py                      Dependency setup, build/run commands and test selection
+CMakeLists.txt                  C++20 build, test targets and sanitizer option
+tests/test_server.py            Named multi-client socket scenarios
+tests/test_network_support.py   Socket/process helpers and Python case selection
+tests/reference_model.py        Independent model for randomized checks
+tests/test_accept_reset.py      Accept-loop reset regression
+tests/check_project_workflow.py Checks setup reuse, selection and server launch through project.py
+tests/test_matching.cpp         Focused matching/accounting checks
+tests/test_cancel_replies.cpp   Cancellation reply checks
+tests/test_support.hpp          Shared C++ test fixture
+.github/workflows/ci.yml        Normal/sanitizer workflow checks on macOS, Linux and Windows
 ```
+## License
+
+[MIT](LICENSE). Third-party dependencies retain their own licenses.

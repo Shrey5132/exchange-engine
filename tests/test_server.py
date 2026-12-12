@@ -1,241 +1,1626 @@
-import argparse, collections, concurrent.futures, contextlib, hashlib, json, pathlib, random, socket, struct, subprocess, sys, tempfile, time
-ROOT=pathlib.Path(__file__).resolve().parent
-SOURCE=ROOT.parent/'server.cpp'
-BEFORE=hashlib.sha256(SOURCE.read_bytes()).hexdigest()
-COUNTS=collections.Counter()
-BINARY=None
-OUTPUT=None
+"""End-to-end tests: run the real server and act as ordinary socket clients.
 
-def configure():
- global BINARY, OUTPUT
- parser=argparse.ArgumentParser(description="Test the server over real localhost TCP connections.")
- parser.add_argument("server", type=pathlib.Path, help="Path to the built server executable")
- parser.add_argument("--output-dir", type=pathlib.Path, help="Directory for test logs and results")
- args=parser.parse_args()
- BINARY=args.server.resolve()
- if not BINARY.is_file():parser.error("Server executable does not exist: " + str(BINARY))
- OUTPUT=args.output_dir.resolve() if args.output_dir else pathlib.Path(tempfile.mkdtemp(prefix="exchange-engine-tests-"))
- OUTPUT.mkdir(parents=True, exist_ok=True)
- print("Test output:",OUTPUT,flush=True)
+Read a small test first, such as test_cancel_buy_cannot_cancel_another_account.
+Each test starts a fresh server and labels Setup, Operation and Checks.
+Only the randomized test uses reference_model.py; the other expected results
+are written directly in their scenarios.
+"""
+
+import concurrent.futures
+import random
+
+import reference_model
+import test_network_support as network
 
 
-def msg(t,r=0,p=0,q=0): return struct.pack('<B3xIII',t,r,p,q)
-def auth(t,u,p=0x11223344556677): return bytes([t])+p.to_bytes(7,'little')+u.to_bytes(8,'little')
-def dep(t,n): return bytes([t])+bytes(7)+struct.pack('<Q',n)
-class Client:
- def __init__(self):
-  self.s=socket.create_connection(('127.0.0.1',9000),timeout=4);self.s.settimeout(4)
- def send(self,m): self.s.sendall(m);COUNTS['commands']+=len(m)//16
- def recv(self):
-  b=b''
-  while len(b)<16:
-   x=self.s.recv(16-len(b));assert x,('unexpected EOF',b.hex());b+=x
-  COUNTS['replies']+=1;return b
- def expect(self,m,expected):
-  self.send(m);self.check(expected)
- def check(self,expected):
-  actual=self.recv();assert actual==expected,('reply mismatch',actual.hex(),expected.hex())
- def close(self,rst=False):
-  if rst:self.s.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,struct.pack('ii',1,0))
-  self.s.close()
- def login(self,u):self.expect(auth(1,u),msg(0))
- def create(self,u,cash=0,shares=0):
-  self.expect(auth(0,u),msg(0));self.login(u)
-  if cash:self.expect(dep(4,cash),msg(0))
-  if shares:self.expect(dep(5,shares),msg(0))
+def test_registering_a_new_account_succeeds():
+    with network.running_server("register_new_account"):
+        # Setup: an unauthenticated connection and an unused numeric user ID.
+        client = network.connect_client()
+        user_id = 101
 
-@contextlib.contextmanager
-def server(name):
- # Refuse to send test requests to an unrelated server already using this port.
- with socket.socket() as probe:
-  if probe.connect_ex(("127.0.0.1",9000))==0:
-   raise RuntimeError("Port 9000 is in use; stop the existing server before testing")
- log=open(OUTPUT/(name+'.log'),'wb');p=subprocess.Popen([str(BINARY)],stdout=log,stderr=log)
- try:
-  for _ in range(100):
-   assert p.poll() is None,('server exited',p.returncode)
-   try:c=Client();c.close();break
-   except ConnectionRefusedError:time.sleep(.03)
-  else:raise AssertionError('startup timeout')
-  yield p
-  assert p.poll() is None,('server crashed',p.returncode)
- finally:
-  if p.poll() is not None:print('server exit before cleanup',name,p.returncode,flush=True)
-  if p.poll() is None:p.terminate()
-  p.wait(timeout=5);log.close()
-  text=(OUTPUT/(name+'.log')).read_text()
-  assert 'AddressSanitizer' not in text and 'runtime error:' not in text,text
+        # Operation.
+        network.send_message(client, network.make_register_request(user_id))
 
-def relogin(c,u):
- for _ in range(100):
-  c.send(auth(1,u));r=c.recv()
-  if r==msg(0):return
-  assert r==msg(1);time.sleep(.01)
- raise AssertionError('account stayed locked after disconnect')
+        # Checks.
+        network.check_reply(client, network.make_order_message(network.SUCCESS_CODE))
 
-def auth_transport():
- with server('auth_transport'):
-  a,b=Client(),Client()
-  for t in (2,4,5,6,7):a.expect(msg(t),msg(1))
-  a.expect(msg(8,42),msg(9,42));a.expect(msg(9,42),msg(11,42))
-  a.expect(auth(1,101),msg(1));a.expect(auth(0,101),msg(0));b.expect(auth(0,101),msg(1))
-  a.expect(auth(1,101,0x11223344556676),msg(1))
-  frame=auth(1,101);a.s.sendall(frame[:5]);a.s.settimeout(.08)
-  try:assert not a.s.recv(1),'response before complete frame';raise AssertionError('premature EOF')
-  except socket.timeout:pass
-  a.s.settimeout(4);a.s.sendall(frame[5:]);a.check(msg(0))
-  a.expect(auth(1,101),msg(1));b.expect(auth(1,101),msg(1))
-  a.send(msg(2)+auth(1,101)+dep(4,500)+dep(5,5));[a.check(msg(0)) for _ in range(4)]
-  a.expect(dep(4,0),msg(1));a.expect(dep(5,0),msg(1));a.expect(msg(255),msg(1))
-  a.expect(msg(2),msg(0));b.login(101);a.expect(msg(2),msg(1));b.expect(msg(2),msg(0))
-  a.close();b.close()
 
-def trading():
- with server('trading'):
-  a,b,c=[Client() for _ in range(3)]
-  for i,x in enumerate((a,b,c)):x.create(200+i,10000,100)
-  a.expect(msg(7,11,100,3),msg(8,11,100,3));b.expect(msg(7,22,100,4),msg(8,22,100,4))
-  c.send(msg(6,33,110,5));c.check(msg(5,33,100,3));c.check(msg(5,33,100,2));a.check(msg(6,11,100,3));b.check(msg(6,22,100,2))
-  b.expect(msg(9,22),msg(12,22,100,2));b.expect(msg(9,22),msg(11,22));a.expect(msg(9,11),msg(11,11))
-  c.expect(msg(6,34,90,3),msg(7,34,90,3));c.expect(msg(6,34,90,1),msg(1,34,90,1));b.expect(msg(8,34),msg(9,34))
-  a.expect(msg(7,12,95,1),msg(8,12,95,1));c.expect(msg(8,34),msg(10,34,90,3));a.expect(msg(9,12),msg(12,12,95,1))
-  # Incoming buy: partial legitimate fill then own order rejects remainder.
-  c.expect(msg(7,40,80,1),msg(8,40,80,1));a.expect(msg(7,41,90,2),msg(8,41,90,2))
-  a.send(msg(6,42,100,3));a.check(msg(5,42,80,1));a.check(msg(3,42,100,2));c.check(msg(6,40,80,1));a.expect(msg(9,41),msg(12,41,90,2))
-  # Mirror for incoming sell.
-  c.expect(msg(6,50,110,1),msg(7,50,110,1));a.expect(msg(6,51,100,2),msg(7,51,100,2))
-  a.send(msg(7,52,90,3));a.check(msg(6,52,110,1));a.check(msg(4,52,90,2));c.check(msg(5,50,110,1));a.expect(msg(8,51),msg(10,51,100,2))
-  # All list positions on both sides and boundary/reused slots.
-  for side in (6,7):
-   ack,ct,ok=(7,8,10) if side==6 else (8,9,12)
-   for r in range(60,64):b.expect(msg(side,r,100,1),msg(ack,r,100,1))
-   for r in (61,60,63,62):b.expect(msg(ct,r),msg(ok,r,100,1))
-  for x in (a,b,c):x.close()
+def test_registering_an_existing_user_id_fails():
+    with network.running_server("duplicate_registration"):
+        # Setup.
+        alice = network.connect_client()
+        another_client = network.connect_client()
+        network.register_and_login(alice, user_id=101)
 
-def disconnects():
- with server('disconnects'):
-  a,b=Client(),Client();a.create(301,10000,10);b.create(302,10000,10)
-  a.expect(msg(7,1,100,5),msg(8,1,100,5));a.close(True)
-  # Synchronize account release via successful login then leave it offline.
-  a=Client();relogin(a,301);a.expect(msg(2),msg(0))
-  b.expect(msg(6,2,100,2),msg(5,2,100,2))
-  a.login(301);a.expect(msg(9,1),msg(12,1,100,3))
-  a.send(msg(3));assert a.s.recv(1)==b'';a.close();a=Client();relogin(a,301)
-  a.expect(msg(7,3,100,11),msg(1,3,100,11)) # only 8 shares remain
-  a.expect(msg(7,3,200,8),msg(8,3,200,8));a.expect(msg(9,3),msg(12,3,200,8))
-  a.close();b.close()
-  # More than the entire session pool over time; mixed abrupt and partial-frame closes.
-  for i in range(1100):
-   if i%100==0:print("disconnect churn",i,flush=True)
-   c=Client();c.expect(msg(255),msg(1)) # ensure accept completed before this reset
-   if i%3==0:c.s.sendall(auth(1,301)[:7]);c.close(True)
-   else:
-    relogin(c,301)
-    if i%3==1:c.send(dep(4,1));c.close(True)
-    else:c.send(msg(3));assert c.s.recv(1)==b'';c.close()
-  c=Client();relogin(c,301);c.expect(msg(2),msg(0));c.close()
+        # Operation.
+        network.send_message(another_client, network.make_register_request(user_id=101))
 
-def concurrency():
- with server('concurrency'):
-  n=16;sellers=[Client() for _ in range(n)];buyers=[Client() for _ in range(n)]
-  for i,c in enumerate(sellers):c.create(400+i,0,1)
-  for i,c in enumerate(buyers):c.create(500+i,100,0)
-  with concurrent.futures.ThreadPoolExecutor(max_workers=n) as pool:
-   list(pool.map(lambda pair:pair[1].expect(msg(7,1000+pair[0],100,1),msg(8,1000+pair[0],100,1)),enumerate(sellers)))
-   list(pool.map(lambda pair:pair[1].expect(msg(6,2000+pair[0],100,1),msg(5,2000+pair[0],100,1)),enumerate(buyers)))
-  for i,c in enumerate(sellers):c.check(msg(6,1000+i,100,1))
-  for i,c in enumerate(buyers):c.expect(msg(8,2000+i),msg(9,2000+i))
-  for c in sellers+buyers:c.close()
+        # Checks.
+        network.check_reply(another_client, network.make_order_message(network.FAILURE_CODE))
 
-def random_model():
- with server('random_model'):
-  rng=random.Random(82419);n=8;clients=[Client() for _ in range(n)]
-  cash=[1000000]*n;shares=[1000]*n;book={};seq=0
-  for i,c in enumerate(clients):c.create(600+i,cash[i],shares[i])
-  def action(a,t,r,p=0,q=0):
-   nonlocal seq
-   m=msg(t,r,p,q);out=collections.defaultdict(list);key=(t,a,r)
-   if t in (8,9):
-    side=6 if t==8 else 7;k=(side,a,r);o=book.pop(k,None)
-    if o is None:out[a].append(msg(9 if t==8 else 11,r,p,q))
-    else:
-     if side==6:cash[a]+=o['p']*o['q']
-     else:shares[a]+=o['q']
-     out[a].append(msg(10 if t==8 else 12,r,o['p'],o['q']))
-   elif not 0<p<100000 or q==0 or (t==6 and cash[a]<p*q) or (t==7 and shares[a]<q) or key in book:
-    out[a].append(msg(1,r,p,q))
-   else:
-    if t==6:cash[a]-=p*q
-    else:shares[a]-=q
-    remaining=q
-    opposing=sorted([(k,o) for k,o in book.items() if k[0] != t and (o['p']<=p if t==6 else o['p']>=p)],key=lambda item:((item[1]['p'] if t==6 else -item[1]['p']),item[1]['seq']))
-    for k,o in opposing:
-     b=k[1]
-     if a==b:
-      if t==6:cash[a]+=p*remaining
-      else:shares[a]+=remaining
-      out[a].append(msg(3 if t==6 else 4,r,p,remaining));remaining=0;break
-     filled=min(remaining,o['q']);remaining-=filled;o['q']-=filled;price=o['p']
-     if t==6:
-      cash[a]+=(p-price)*filled;shares[a]+=filled;cash[b]+=price*filled
-     else:
-      cash[a]+=price*filled;shares[b]+=filled
-     out[a].append(msg(5 if t==6 else 6,r,price,filled));out[b].append(msg(6 if t==6 else 5,k[2],price,filled))
-     if o['q']==0:del book[k]
-     if remaining==0:break
-    if remaining:
-     seq+=1;book[key]={'p':p,'q':remaining,'seq':seq};out[a].append(msg(7 if t==6 else 8,r,p,remaining))
-   clients[a].send(m)
-   for client,replies in out.items():
-    for reply in replies:clients[client].check(reply)
-  for step in range(2500):
-   a=rng.randrange(n);t=rng.choices([6,7,8,9],[35,35,15,15])[0];r=rng.randrange(1,100)
-   p=rng.choice([0,1,63,64,90,99,100,101,110,4095,4096,99999,100000]);q=rng.choice([0,1,2,3,5,10,100000])
-   action(a,t,r,p if t<8 else 0,q if t<8 else 0)
-  for side,a,r in list(book):action(a,8 if side==6 else 9,r)
-  assert not book
-  # Probe exact spendable cash and inventory through admission, then cancel/refund.
-  for a,c in enumerate(clients):
-   action(a,6,5000,1,cash[a]+1)
-   if cash[a]:action(a,6,5001,1,cash[a]);action(a,8,5001)
-   action(a,7,5002,99999,shares[a]+1)
-   if shares[a]:action(a,7,5003,99999,shares[a]);action(a,9,5003)
-  assert sum(cash)==8000000 and sum(shares)==8000
-  for c in clients:c.close()
 
-def backpressure():
- with server('backpressure'):
-  sellers=[Client() for _ in range(4)];buyer=Client();buyer.create(800,12000,0)
-  for i,c in enumerate(sellers):
-   c.create(810+i,0,30)
-   for r in range(30):c.expect(msg(7,r+1,100,1),msg(8,r+1,100,1))
-  buyer.send(msg(6,9000,100,120))
-  # One match callback generates >100 responses: configured queue limit closes buyer.
-  try:
-   while buyer.s.recv(4096):pass
-  except ConnectionResetError:pass
-  buyer.close()
-  for c in sellers:
-   for r in range(30):c.check(msg(6,r+1,100,1))
-  buyer=Client();relogin(buyer,800)
-  buyer.expect(msg(6,9001,1,1),msg(1,9001,1,1))
-  buyer.expect(msg(7,9002,100,120),msg(8,9002,100,120));buyer.expect(msg(9,9002),msg(12,9002,100,120))
-  for c in sellers:c.close()
-  buyer.close()
+def test_login_with_an_unknown_user_id_fails_without_creating_an_account():
+    with network.running_server("unknown_login"):
+        # Setup.
+        client = network.connect_client()
+        user_id = 101
 
-if __name__=='__main__':
- configure()
- results=[]
- for test in [auth_transport,trading,disconnects,concurrency,random_model,backpressure]:
-  start=time.monotonic()
-  try:
-   test();row={'scenario':test.__name__,'status':'passed','seconds':round(time.monotonic()-start,2)}
-  except Exception as e:
-   import traceback
-   traceback.print_exc();row={'scenario':test.__name__,'status':'failed','error':repr(e),'seconds':round(time.monotonic()-start,2)}
-  results.append(row);print(json.dumps(row),flush=True)
- assert hashlib.sha256(SOURCE.read_bytes()).hexdigest()==BEFORE,'server source changed'
- result={'results':results,'counts':dict(COUNTS),'source_sha256':BEFORE,'source_unchanged':True}
- (OUTPUT/'results.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result),flush=True)
+        # Operation.
+        network.send_message(client, network.make_login_request(user_id))
 
- if any(row["status"]!="passed" for row in results):sys.exit(1)
+        # Checks: login fails, and registration can still create this ID afterward.
+        network.check_reply(client, network.make_order_message(network.FAILURE_CODE))
+        network.send_message(client, network.make_register_request(user_id))
+        network.check_reply(client, network.make_order_message(network.SUCCESS_CODE))
+
+
+def test_login_with_the_wrong_password_fails():
+    with network.running_server("wrong_password"):
+        # Setup: change the highest password byte to check that all seven matter.
+        client = network.connect_client()
+        network.send_message(client, network.make_register_request(user_id=101))
+        network.check_reply(client, network.make_order_message(network.SUCCESS_CODE))
+        incorrect_password = network.DEFAULT_PASSWORD ^ (1 << 48)
+
+        # Operation.
+        network.send_message(
+            client, network.make_login_request(user_id=101, password=incorrect_password)
+        )
+
+        # Checks.
+        network.check_reply(client, network.make_order_message(network.FAILURE_CODE))
+
+
+def test_logged_in_session_cannot_log_in_again():
+    with network.running_server("same_session_login_twice"):
+        # Setup.
+        alice = network.connect_client()
+        network.register_and_login(alice, user_id=101)
+
+        # Operation.
+        network.send_message(alice, network.make_login_request(user_id=101))
+
+        # Checks.
+        network.check_reply(alice, network.make_order_message(network.FAILURE_CODE))
+
+
+def test_account_cannot_be_logged_in_on_two_connections():
+    with network.running_server("second_session_login"):
+        # Setup.
+        alice = network.connect_client()
+        another_client = network.connect_client()
+        network.register_and_login(alice, user_id=101)
+
+        # Operation.
+        network.send_message(another_client, network.make_login_request(user_id=101))
+
+        # Checks.
+        network.check_reply(another_client, network.make_order_message(network.FAILURE_CODE))
+
+
+def test_logout_releases_the_account_for_another_connection():
+    with network.running_server("logout_releases_account"):
+        # Setup.
+        original_client = network.connect_client()
+        replacement_client = network.connect_client()
+        network.register_and_login(original_client, user_id=101)
+
+        # Operation.
+        network.send_message(original_client, network.make_order_message(network.LOGOUT_COMMAND))
+
+        # Checks: replacement can log in; repeated logout cannot release its login.
+        network.check_reply(original_client, network.make_order_message(network.SUCCESS_CODE))
+        network.send_message(replacement_client, network.make_login_request(user_id=101))
+        network.check_reply(replacement_client, network.make_order_message(network.SUCCESS_CODE))
+        network.send_message(original_client, network.make_order_message(network.LOGOUT_COMMAND))
+        network.check_reply(original_client, network.make_order_message(network.FAILURE_CODE))
+        network.send_message(original_client, network.make_login_request(user_id=101))
+        network.check_reply(original_client, network.make_order_message(network.FAILURE_CODE))
+
+
+def test_login_waits_for_a_complete_16_byte_message():
+    with network.running_server("fragmented_login"):
+        # Setup.
+        client = network.connect_client()
+        network.send_message(client, network.make_register_request(user_id=101))
+        network.check_reply(client, network.make_order_message(network.SUCCESS_CODE))
+        login_request = network.make_login_request(user_id=101)
+        first_fragment = login_request[:5]
+        remaining_fragment = login_request[5:]
+
+        # Operation: deliberately send only five bytes first.
+        client.sendall(first_fragment)
+
+        # Checks: no handler should run until all 16 bytes have arrived.
+        network.check_no_reply_yet(client)
+        client.sendall(remaining_fragment)
+        network.check_reply(client, network.make_order_message(network.SUCCESS_CODE))
+
+
+def test_pipelined_commands_are_processed_in_connection_order():
+    with network.running_server("pipelined_commands"):
+        # Setup.
+        alice = network.connect_client()
+        network.register_and_login(alice, user_id=101)
+        logout = network.make_order_message(network.LOGOUT_COMMAND)
+        login = network.make_login_request(user_id=101)
+        cash_deposit = network.make_cash_deposit_request(amount=500)
+        share_deposit = network.make_share_deposit_request(amount=5)
+
+        # Operation: one socket write contains four separate messages.
+        alice.sendall(logout + login + cash_deposit + share_deposit)
+
+        # Checks: login must follow logout; deposits must follow login.
+        network.check_reply(alice, network.make_order_message(network.SUCCESS_CODE))  # logout
+        network.check_reply(alice, network.make_order_message(network.SUCCESS_CODE))  # login
+        network.check_reply(alice, network.make_order_message(network.SUCCESS_CODE))  # cash
+        network.check_reply(alice, network.make_order_message(network.SUCCESS_CODE))  # shares
+
+
+def test_unknown_command_is_rejected():
+    with network.running_server("unknown_command"):
+        # Setup.
+        client = network.connect_client()
+        unknown_command = 255
+
+        # Operation.
+        network.send_message(client, network.make_order_message(unknown_command))
+
+        # Checks.
+        network.check_reply(client, network.make_order_message(network.FAILURE_CODE))
+
+
+def test_logout_requires_login():
+    with network.running_server("logout_requires_login"):
+        # Setup: a connected client that has not authenticated.
+        client = network.connect_client()
+        request = network.make_order_message(network.LOGOUT_COMMAND, request_id=0)
+
+        # Operation.
+        network.send_message(client, request)
+
+        # Checks.
+        expected_reply = network.make_order_message(network.FAILURE_CODE, request_id=0)
+        network.check_reply(client, expected_reply)
+
+
+def test_cash_deposit_requires_login():
+    with network.running_server("cash_deposit_requires_login"):
+        # Setup: a connected client that has not authenticated.
+        client = network.connect_client()
+        request = network.make_order_message(network.DEPOSIT_CASH_COMMAND, request_id=0)
+
+        # Operation.
+        network.send_message(client, request)
+
+        # Checks.
+        expected_reply = network.make_order_message(network.FAILURE_CODE, request_id=0)
+        network.check_reply(client, expected_reply)
+
+
+def test_share_deposit_requires_login():
+    with network.running_server("share_deposit_requires_login"):
+        # Setup: a connected client that has not authenticated.
+        client = network.connect_client()
+        request = network.make_order_message(network.DEPOSIT_SHARES_COMMAND, request_id=0)
+
+        # Operation.
+        network.send_message(client, request)
+
+        # Checks.
+        expected_reply = network.make_order_message(network.FAILURE_CODE, request_id=0)
+        network.check_reply(client, expected_reply)
+
+
+def test_buy_requires_login():
+    with network.running_server("buy_requires_login"):
+        # Setup: a connected client that has not authenticated.
+        client = network.connect_client()
+        request = network.make_order_message(network.BUY_COMMAND, request_id=42)
+
+        # Operation.
+        network.send_message(client, request)
+
+        # Checks.
+        expected_reply = network.make_order_message(network.FAILURE_CODE, request_id=42)
+        network.check_reply(client, expected_reply)
+
+
+def test_sell_requires_login():
+    with network.running_server("sell_requires_login"):
+        # Setup: a connected client that has not authenticated.
+        client = network.connect_client()
+        request = network.make_order_message(network.SELL_COMMAND, request_id=42)
+
+        # Operation.
+        network.send_message(client, request)
+
+        # Checks.
+        expected_reply = network.make_order_message(network.FAILURE_CODE, request_id=42)
+        network.check_reply(client, expected_reply)
+
+
+def test_cancel_buy_requires_login():
+    with network.running_server("cancel_buy_requires_login"):
+        # Setup: a connected client that has not authenticated.
+        client = network.connect_client()
+        request = network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=42)
+
+        # Operation.
+        network.send_message(client, request)
+
+        # Checks.
+        expected_reply = network.make_order_message(network.CANCEL_BUY_FAILURE_CODE, request_id=42)
+        network.check_reply(client, expected_reply)
+
+
+def test_cancel_sell_requires_login():
+    with network.running_server("cancel_sell_requires_login"):
+        # Setup: a connected client that has not authenticated.
+        client = network.connect_client()
+        request = network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=42)
+
+        # Operation.
+        network.send_message(client, request)
+
+        # Checks.
+        expected_reply = network.make_order_message(network.CANCEL_SELL_FAILURE_CODE, request_id=42)
+        network.check_reply(client, expected_reply)
+
+
+def test_zero_cash_deposit_is_rejected():
+    with network.running_server("zero_cash_deposit"):
+        # Setup.
+        alice = network.connect_client()
+        network.register_and_login(alice, user_id=101)
+
+        # Operation.
+        network.send_message(alice, network.make_cash_deposit_request(amount=0))
+
+        # Checks.
+        network.check_reply(alice, network.make_order_message(network.FAILURE_CODE))
+
+
+def test_zero_share_deposit_is_rejected():
+    with network.running_server("zero_share_deposit"):
+        # Setup.
+        alice = network.connect_client()
+        network.register_and_login(alice, user_id=101)
+
+        # Operation.
+        network.send_message(alice, network.make_share_deposit_request(amount=0))
+
+        # Checks.
+        network.check_reply(alice, network.make_order_message(network.FAILURE_CODE))
+
+
+def test_buy_fills_sellers_in_fifo_order_and_reports_each_fill():
+    with network.running_server("buy_fifo_fills"):
+        # Setup: Alice and Bob each offer at 100; Alice arrived first.
+        alice = network.connect_client()
+        bob = network.connect_client()
+        charlie = network.connect_client()
+        network.register_and_login(alice, user_id=201)
+        network.register_and_login(bob, user_id=202)
+        network.register_and_login(charlie, user_id=203)
+        network.deposit_shares(alice, amount=3)
+        network.deposit_shares(bob, amount=4)
+        network.deposit_cash(charlie, amount=10000)
+        network.send_message(
+            alice,
+            network.make_order_message(network.SELL_COMMAND, request_id=11, price=100, quantity=3),
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.SELL_ORDER_IN_BOOK_CODE, request_id=11, price=100, quantity=3
+            ),
+        )
+        network.send_message(
+            bob,
+            network.make_order_message(network.SELL_COMMAND, request_id=22, price=100, quantity=4),
+        )
+        network.check_reply(
+            bob,
+            network.make_order_message(
+                network.SELL_ORDER_IN_BOOK_CODE, request_id=22, price=100, quantity=4
+            ),
+        )
+
+        # Operation: buy five with a limit of 110 cents.
+        network.send_message(
+            charlie,
+            network.make_order_message(network.BUY_COMMAND, request_id=33, price=110, quantity=5),
+        )
+
+        # Checks: fill Alice's three before Bob's two, using the resting price.
+        network.check_reply(
+            charlie,
+            network.make_order_message(network.FILL_BUY_CODE, request_id=33, price=100, quantity=3),
+        )
+        network.check_reply(
+            charlie,
+            network.make_order_message(network.FILL_BUY_CODE, request_id=33, price=100, quantity=2),
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.FILL_SELL_CODE, request_id=11, price=100, quantity=3
+            ),
+        )
+        network.check_reply(
+            bob,
+            network.make_order_message(
+                network.FILL_SELL_CODE, request_id=22, price=100, quantity=2
+            ),
+        )
+        network.send_message(
+            bob, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=22)
+        )
+        network.check_reply(
+            bob,
+            network.make_order_message(
+                network.CANCEL_SELL_SUCCESS_CODE, request_id=22, price=100, quantity=2
+            ),
+        )
+        network.send_message(
+            bob, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=22)
+        )
+        network.check_reply(
+            bob, network.make_order_message(network.CANCEL_SELL_FAILURE_CODE, request_id=22)
+        )
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=11)
+        )
+        network.check_reply(
+            alice, network.make_order_message(network.CANCEL_SELL_FAILURE_CODE, request_id=11)
+        )
+
+
+def test_non_crossing_buy_and_sell_both_rest_until_cancelled():
+    with network.running_server("non_crossing_orders"):
+        # Setup.
+        buyer = network.connect_client()
+        seller = network.connect_client()
+        network.register_and_login(buyer, user_id=201)
+        network.register_and_login(seller, user_id=202)
+        network.deposit_cash(buyer, amount=1000)
+        network.deposit_shares(seller, amount=1)
+        network.send_message(
+            buyer,
+            network.make_order_message(network.BUY_COMMAND, request_id=34, price=90, quantity=3),
+        )
+        network.check_reply(
+            buyer,
+            network.make_order_message(
+                network.BUY_ORDER_IN_BOOK_CODE, request_id=34, price=90, quantity=3
+            ),
+        )
+
+        # Operation: the ask of 95 does not cross the bid of 90.
+        network.send_message(
+            seller,
+            network.make_order_message(network.SELL_COMMAND, request_id=12, price=95, quantity=1),
+        )
+
+        # Checks: no fills, and both orders can be cancelled for their full size.
+        network.check_reply(
+            seller,
+            network.make_order_message(
+                network.SELL_ORDER_IN_BOOK_CODE, request_id=12, price=95, quantity=1
+            ),
+        )
+        network.send_message(
+            buyer, network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=34)
+        )
+        network.check_reply(
+            buyer,
+            network.make_order_message(
+                network.CANCEL_BUY_SUCCESS_CODE, request_id=34, price=90, quantity=3
+            ),
+        )
+        network.send_message(
+            seller, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=12)
+        )
+        network.check_reply(
+            seller,
+            network.make_order_message(
+                network.CANCEL_SELL_SUCCESS_CODE, request_id=12, price=95, quantity=1
+            ),
+        )
+
+
+def test_buy_self_trade_rejection_reports_only_the_unfilled_remainder():
+    with network.running_server("buy_self_trade"):
+        # Setup: Bob offers one at 80; Alice offers two at 90.
+        alice = network.connect_client()
+        bob = network.connect_client()
+        network.register_and_login(alice, user_id=201)
+        network.register_and_login(bob, user_id=202)
+        network.deposit_cash(alice, amount=1000)
+        network.deposit_shares(alice, amount=2)
+        network.deposit_shares(bob, amount=1)
+        network.send_message(
+            bob,
+            network.make_order_message(network.SELL_COMMAND, request_id=40, price=80, quantity=1),
+        )
+        network.check_reply(
+            bob,
+            network.make_order_message(
+                network.SELL_ORDER_IN_BOOK_CODE, request_id=40, price=80, quantity=1
+            ),
+        )
+        network.send_message(
+            alice,
+            network.make_order_message(network.SELL_COMMAND, request_id=41, price=90, quantity=2),
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.SELL_ORDER_IN_BOOK_CODE, request_id=41, price=90, quantity=2
+            ),
+        )
+
+        # Operation: Alice tries to buy three at a limit of 100.
+        network.send_message(
+            alice,
+            network.make_order_message(network.BUY_COMMAND, request_id=42, price=100, quantity=3),
+        )
+
+        # Checks: one legitimate fill, then rejection of two at the original limit.
+        network.check_reply(
+            alice,
+            network.make_order_message(network.FILL_BUY_CODE, request_id=42, price=80, quantity=1),
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.REJECT_BUY_CODE, request_id=42, price=100, quantity=2
+            ),
+        )
+        network.check_reply(
+            bob,
+            network.make_order_message(network.FILL_SELL_CODE, request_id=40, price=80, quantity=1),
+        )
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=41)
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.CANCEL_SELL_SUCCESS_CODE, request_id=41, price=90, quantity=2
+            ),
+        )
+
+
+def test_sell_self_trade_rejection_reports_only_the_unfilled_remainder():
+    with network.running_server("sell_self_trade"):
+        # Setup: Bob bids one at 110; Alice bids two at 100.
+        alice = network.connect_client()
+        bob = network.connect_client()
+        network.register_and_login(alice, user_id=201)
+        network.register_and_login(bob, user_id=202)
+        network.deposit_cash(alice, amount=1000)
+        network.deposit_cash(bob, amount=1000)
+        network.deposit_shares(alice, amount=3)
+        network.send_message(
+            bob,
+            network.make_order_message(network.BUY_COMMAND, request_id=50, price=110, quantity=1),
+        )
+        network.check_reply(
+            bob,
+            network.make_order_message(
+                network.BUY_ORDER_IN_BOOK_CODE, request_id=50, price=110, quantity=1
+            ),
+        )
+        network.send_message(
+            alice,
+            network.make_order_message(network.BUY_COMMAND, request_id=51, price=100, quantity=2),
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.BUY_ORDER_IN_BOOK_CODE, request_id=51, price=100, quantity=2
+            ),
+        )
+
+        # Operation: Alice tries to sell three at a limit of 90.
+        network.send_message(
+            alice,
+            network.make_order_message(network.SELL_COMMAND, request_id=52, price=90, quantity=3),
+        )
+
+        # Checks.
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.FILL_SELL_CODE, request_id=52, price=110, quantity=1
+            ),
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.REJECT_SELL_CODE, request_id=52, price=90, quantity=2
+            ),
+        )
+        network.check_reply(
+            bob,
+            network.make_order_message(network.FILL_BUY_CODE, request_id=50, price=110, quantity=1),
+        )
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=51)
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.CANCEL_BUY_SUCCESS_CODE, request_id=51, price=100, quantity=2
+            ),
+        )
+
+
+def test_cancel_buy_cannot_cancel_another_account():
+    with network.running_server("cancel_buy_ownership"):
+        # Setup: Alice owns a resting order; Bob knows its request ID.
+        alice = network.connect_client()
+        bob = network.connect_client()
+        network.register_and_login(alice, user_id=201)
+        network.register_and_login(bob, user_id=202)
+        network.deposit_cash(alice, amount=10000)
+        network.send_message(
+            alice,
+            network.make_order_message(network.BUY_COMMAND, request_id=34, price=100, quantity=3),
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.BUY_ORDER_IN_BOOK_CODE, request_id=34, price=100, quantity=3
+            ),
+        )
+
+        # Operation: Bob tries to cancel Alice's request ID.
+        network.send_message(
+            bob, network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=34)
+        )
+
+        # Checks: Bob fails; Alice's order still exists and she can cancel it.
+        network.check_reply(
+            bob, network.make_order_message(network.CANCEL_BUY_FAILURE_CODE, request_id=34)
+        )
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=34)
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.CANCEL_BUY_SUCCESS_CODE, request_id=34, price=100, quantity=3
+            ),
+        )
+
+
+def test_duplicate_buy_request_id_does_not_replace_the_original_order():
+    with network.running_server("duplicate_buy_request"):
+        # Setup.
+        alice = network.connect_client()
+        network.register_and_login(alice, user_id=201)
+        network.deposit_cash(alice, amount=10000)
+        network.send_message(
+            alice,
+            network.make_order_message(network.BUY_COMMAND, request_id=34, price=100, quantity=3),
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.BUY_ORDER_IN_BOOK_CODE, request_id=34, price=100, quantity=3
+            ),
+        )
+
+        # Operation: reuse a live request ID with different order fields.
+        network.send_message(
+            alice,
+            network.make_order_message(network.BUY_COMMAND, request_id=34, price=90, quantity=1),
+        )
+
+        # Checks.
+        network.check_reply(
+            alice,
+            network.make_order_message(network.FAILURE_CODE, request_id=34, price=90, quantity=1),
+        )
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=34)
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.CANCEL_BUY_SUCCESS_CODE, request_id=34, price=100, quantity=3
+            ),
+        )
+
+
+def test_cancel_sell_cannot_cancel_another_account():
+    with network.running_server("cancel_sell_ownership"):
+        # Setup: Alice owns a resting order; Bob knows its request ID.
+        alice = network.connect_client()
+        bob = network.connect_client()
+        network.register_and_login(alice, user_id=201)
+        network.register_and_login(bob, user_id=202)
+        network.deposit_shares(alice, amount=100)
+        network.send_message(
+            alice,
+            network.make_order_message(network.SELL_COMMAND, request_id=34, price=100, quantity=3),
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.SELL_ORDER_IN_BOOK_CODE, request_id=34, price=100, quantity=3
+            ),
+        )
+
+        # Operation: Bob tries to cancel Alice's request ID.
+        network.send_message(
+            bob, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=34)
+        )
+
+        # Checks: Bob fails; Alice's order still exists and she can cancel it.
+        network.check_reply(
+            bob, network.make_order_message(network.CANCEL_SELL_FAILURE_CODE, request_id=34)
+        )
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=34)
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.CANCEL_SELL_SUCCESS_CODE, request_id=34, price=100, quantity=3
+            ),
+        )
+
+
+def test_duplicate_sell_request_id_does_not_replace_the_original_order():
+    with network.running_server("duplicate_sell_request"):
+        # Setup.
+        alice = network.connect_client()
+        network.register_and_login(alice, user_id=201)
+        network.deposit_shares(alice, amount=100)
+        network.send_message(
+            alice,
+            network.make_order_message(network.SELL_COMMAND, request_id=34, price=100, quantity=3),
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.SELL_ORDER_IN_BOOK_CODE, request_id=34, price=100, quantity=3
+            ),
+        )
+
+        # Operation: reuse a live request ID with different order fields.
+        network.send_message(
+            alice,
+            network.make_order_message(network.SELL_COMMAND, request_id=34, price=90, quantity=1),
+        )
+
+        # Checks.
+        network.check_reply(
+            alice,
+            network.make_order_message(network.FAILURE_CODE, request_id=34, price=90, quantity=1),
+        )
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=34)
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.CANCEL_SELL_SUCCESS_CODE, request_id=34, price=100, quantity=3
+            ),
+        )
+
+
+def test_offline_sell_can_fill_and_be_cancelled_after_reconnect():
+    with network.running_server("offline_order"):
+        # Setup: Alice disconnects with five shares resting at 100.
+        alice = network.connect_client()
+        bob = network.connect_client()
+        network.register_and_login(alice, user_id=301)
+        network.register_and_login(bob, user_id=302)
+        network.deposit_shares(alice, amount=10)
+        network.deposit_cash(bob, amount=10000)
+        network.send_message(
+            alice,
+            network.make_order_message(network.SELL_COMMAND, request_id=1, price=100, quantity=5),
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.SELL_ORDER_IN_BOOK_CODE, request_id=1, price=100, quantity=5
+            ),
+        )
+        network.reset_client_connection(alice)
+        # Successful login confirms that the old disconnect callback has finished.
+        alice = network.connect_client()
+        network.login_after_disconnect(alice, user_id=301)
+        network.send_message(alice, network.make_order_message(network.LOGOUT_COMMAND))
+        network.check_reply(alice, network.make_order_message(network.SUCCESS_CODE))
+
+        # Operation: Bob buys two while Alice's account is offline.
+        network.send_message(
+            bob,
+            network.make_order_message(network.BUY_COMMAND, request_id=2, price=100, quantity=2),
+        )
+
+        # Checks: Bob gets the fill; Alice can log in and cancel the remaining three.
+        network.check_reply(
+            bob,
+            network.make_order_message(network.FILL_BUY_CODE, request_id=2, price=100, quantity=2),
+        )
+        network.send_message(alice, network.make_login_request(user_id=301))
+        network.check_reply(alice, network.make_order_message(network.SUCCESS_CODE))
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=1)
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.CANCEL_SELL_SUCCESS_CODE, request_id=1, price=100, quantity=3
+            ),
+        )
+        # Ten initial shares minus two sold: exactly eight should be available.
+        network.send_message(
+            alice,
+            network.make_order_message(network.SELL_COMMAND, request_id=3, price=200, quantity=11),
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(network.FAILURE_CODE, request_id=3, price=200, quantity=11),
+        )
+        network.send_message(
+            alice,
+            network.make_order_message(network.SELL_COMMAND, request_id=3, price=200, quantity=8),
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.SELL_ORDER_IN_BOOK_CODE, request_id=3, price=200, quantity=8
+            ),
+        )
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=3)
+        )
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.CANCEL_SELL_SUCCESS_CODE, request_id=3, price=200, quantity=8
+            ),
+        )
+
+
+def test_explicit_close_command_releases_the_account():
+    with network.running_server("explicit_close"):
+        # Setup.
+        original_client = network.connect_client()
+        network.register_and_login(original_client, user_id=301)
+
+        # Operation.
+        network.send_message(
+            original_client, network.make_order_message(network.CLOSE_SESSION_COMMAND)
+        )
+
+        # Checks: close has no success reply; recv returns EOF instead.
+        assert original_client.recv(1) == b"", "Close command should close the connection"
+        replacement_client = network.connect_client()
+        network.login_after_disconnect(replacement_client, user_id=301)
+
+
+def test_repeated_partial_message_disconnects_do_not_leak_sessions():
+    with network.running_server("partial_read_disconnects"):
+        # Setup: one registered account, then release its initial login.
+        first_client = network.connect_client()
+        network.register_and_login(first_client, user_id=301)
+        network.send_message(first_client, network.make_order_message(network.LOGOUT_COMMAND))
+        network.check_reply(first_client, network.make_order_message(network.SUCCESS_CODE))
+        network.disconnect_client(first_client)
+        partial_login = network.make_login_request(user_id=301)[:7]
+
+        # Operation: connect, confirm acceptance, send an incomplete frame, reset.
+        for connection_number in range(400):
+            client = network.connect_client()
+            network.send_message(client, network.make_order_message(255))
+            network.check_reply(client, network.make_order_message(network.FAILURE_CODE))
+            client.sendall(partial_login)
+            network.reset_client_connection(client)
+
+        # Checks: the server still accepts a valid login afterward.
+        final_client = network.connect_client()
+        network.login_after_disconnect(final_client, user_id=301)
+
+
+def test_repeated_disconnects_with_deposit_replies_pending_do_not_leak_sessions():
+    with network.running_server("pending_write_disconnects"):
+        # Setup.
+        first_client = network.connect_client()
+        network.register_and_login(first_client, user_id=301)
+        network.send_message(first_client, network.make_order_message(network.LOGOUT_COMMAND))
+        network.check_reply(first_client, network.make_order_message(network.SUCCESS_CODE))
+        network.disconnect_client(first_client)
+
+        # Operation: reset without reading the deposit reply. Depending on timing,
+        # the server may see the reset before or after applying that deposit.
+        for connection_number in range(400):
+            client = network.connect_client()
+            network.login_after_disconnect(client, user_id=301)
+            network.send_message(client, network.make_cash_deposit_request(amount=1))
+            network.reset_client_connection(client)
+
+        # Checks: callbacks have not leaked session/account ownership.
+        final_client = network.connect_client()
+        network.login_after_disconnect(final_client, user_id=301)
+
+
+def test_repeated_explicit_closes_do_not_leak_sessions():
+    with network.running_server("repeated_explicit_closes"):
+        # Setup.
+        first_client = network.connect_client()
+        network.register_and_login(first_client, user_id=301)
+        network.send_message(first_client, network.make_order_message(network.LOGOUT_COMMAND))
+        network.check_reply(first_client, network.make_order_message(network.SUCCESS_CODE))
+        network.disconnect_client(first_client)
+
+        # Operation and checks: verify EOF for every explicit close.
+        for connection_number in range(300):
+            client = network.connect_client()
+            network.login_after_disconnect(client, user_id=301)
+            network.send_message(client, network.make_order_message(network.CLOSE_SESSION_COMMAND))
+            assert client.recv(1) == b"", "Explicit close should produce EOF"
+            network.disconnect_client(client)
+
+        # Checks: all three disconnect tests total 1,100 connection cycles.
+        final_client = network.connect_client()
+        network.login_after_disconnect(final_client, user_id=301)
+
+
+# These two functions are thread entry points for the concurrency test below.
+# Each thread only sends one command. The main test checks all replies explicitly.
+def send_one_sell(client, request_id):
+    request = network.make_order_message(
+        network.SELL_COMMAND, request_id=request_id, price=100, quantity=1
+    )
+    network.send_message(client, request)
+
+
+def send_one_buy(client, request_id):
+    request = network.make_order_message(
+        network.BUY_COMMAND, request_id=request_id, price=100, quantity=1
+    )
+    network.send_message(client, request)
+
+
+def test_32_clients_can_submit_orders_concurrently():
+    with network.running_server("concurrent_clients"):
+        # Setup: 16 sellers each own one share; 16 buyers each own 100 cents.
+        sellers = []
+        buyers = []
+        for seller_idx in range(16):
+            seller = network.connect_client()
+            network.register_and_login(seller, user_id=400 + seller_idx)
+            network.deposit_shares(seller, amount=1)
+            sellers.append(seller)
+        for buyer_idx in range(16):
+            buyer = network.connect_client()
+            network.register_and_login(buyer, user_id=500 + buyer_idx)
+            network.deposit_cash(buyer, amount=100)
+            buyers.append(buyer)
+
+        # Operation: submit all resting sells using separate client threads.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as threads:
+            pending_sends = []
+            for seller_idx in range(16):
+                pending_sends.append(
+                    threads.submit(send_one_sell, sellers[seller_idx], 1000 + seller_idx)
+                )
+            for pending_send in pending_sends:
+                pending_send.result()  # Propagate errors from a client thread.
+        for seller_idx in range(16):
+            network.check_reply(
+                sellers[seller_idx],
+                network.make_order_message(
+                    network.SELL_ORDER_IN_BOOK_CODE, 1000 + seller_idx, 100, 1
+                ),
+            )
+
+        # Operation: submit all matching buys concurrently.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as threads:
+            pending_sends = []
+            for buyer_idx in range(16):
+                pending_sends.append(
+                    threads.submit(send_one_buy, buyers[buyer_idx], 2000 + buyer_idx)
+                )
+            for pending_send in pending_sends:
+                pending_send.result()
+
+        # Checks: arrival order is unspecified, but each request must fill once.
+        for buyer_idx in range(16):
+            network.check_reply(
+                buyers[buyer_idx],
+                network.make_order_message(network.FILL_BUY_CODE, 2000 + buyer_idx, 100, 1),
+            )
+        for seller_idx in range(16):
+            network.check_reply(
+                sellers[seller_idx],
+                network.make_order_message(network.FILL_SELL_CODE, 1000 + seller_idx, 100, 1),
+            )
+        for buyer_idx in range(16):
+            network.send_message(
+                buyers[buyer_idx],
+                network.make_order_message(network.CANCEL_BUY_COMMAND, 2000 + buyer_idx),
+            )
+            network.check_reply(
+                buyers[buyer_idx],
+                network.make_order_message(network.CANCEL_BUY_FAILURE_CODE, 2000 + buyer_idx),
+            )
+
+
+def test_large_sweep_settles_even_when_the_buyer_is_disconnected():
+    with network.running_server("outgoing_queue_limit"):
+        # Setup: 120 one-share asks across four sellers. Splitting among sellers
+        # keeps each seller's 30 fills below the 100-message outgoing queue limit.
+        buyer = network.connect_client()
+        network.register_and_login(buyer, user_id=800)
+        network.deposit_cash(buyer, amount=12000)
+        sellers = []
+        for seller_idx in range(4):
+            seller = network.connect_client()
+            network.register_and_login(seller, user_id=810 + seller_idx)
+            network.deposit_shares(seller, amount=30)
+            sellers.append(seller)
+            for request_id in range(1, 31):
+                network.send_message(
+                    seller,
+                    network.make_order_message(
+                        network.SELL_COMMAND, request_id=request_id, price=100, quantity=1
+                    ),
+                )
+                network.check_reply(
+                    seller,
+                    network.make_order_message(network.SELL_ORDER_IN_BOOK_CODE, request_id, 100, 1),
+                )
+
+        # Operation: one buy produces 120 fill replies before write callbacks run.
+        network.send_message(
+            buyer,
+            network.make_order_message(
+                network.BUY_COMMAND, request_id=9000, price=100, quantity=120
+            ),
+        )
+
+        # Checks: the buyer hits the queue limit, but every seller receives its fills.
+        try:
+            while buyer.recv(4096):
+                pass  # Drain whatever was sent before the connection closed.
+        except ConnectionResetError:
+            pass  # Either EOF or TCP reset is acceptable for this forced close.
+        network.disconnect_client(buyer)
+        for seller in sellers:
+            for request_id in range(1, 31):
+                network.check_reply(
+                    seller, network.make_order_message(network.FILL_SELL_CODE, request_id, 100, 1)
+                )
+
+        # Checks: after reconnect, the buyer has no cash and owns all 120 shares.
+        buyer = network.connect_client()
+        network.login_after_disconnect(buyer, user_id=800)
+        network.send_message(
+            buyer,
+            network.make_order_message(network.BUY_COMMAND, request_id=9001, price=1, quantity=1),
+        )
+        network.check_reply(
+            buyer,
+            network.make_order_message(network.FAILURE_CODE, request_id=9001, price=1, quantity=1),
+        )
+        network.send_message(
+            buyer,
+            network.make_order_message(
+                network.SELL_COMMAND, request_id=9002, price=100, quantity=120
+            ),
+        )
+        network.check_reply(
+            buyer,
+            network.make_order_message(
+                network.SELL_ORDER_IN_BOOK_CODE, request_id=9002, price=100, quantity=120
+            ),
+        )
+        network.send_message(
+            buyer, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=9002)
+        )
+        network.check_reply(
+            buyer,
+            network.make_order_message(
+                network.CANCEL_SELL_SUCCESS_CODE, request_id=9002, price=100, quantity=120
+            ),
+        )
+
+
+# The next four helpers are used ONLY by the randomized test. Each computes
+# expected state/replies with the model, sends one real command, then compares.
+def send_buy_and_check_model(clients, model, account_idx, request_id, price, quantity):
+    # Setup: calculate the expected outcome independently of the server.
+    expected_replies = reference_model.handle_buy_msg(
+        model, account_idx, request_id, price, quantity
+    )
+
+    # Operation.
+    request = network.make_order_message(
+        network.BUY_COMMAND, request_id=request_id, price=price, quantity=quantity
+    )
+    network.send_message(clients[account_idx], request)
+
+    # Checks: a match may produce replies for several different clients.
+    for recipient_idx, replies in expected_replies.items():
+        for reply in replies:
+            network.check_reply(clients[recipient_idx], reply)
+
+
+def send_sell_and_check_model(clients, model, account_idx, request_id, price, quantity):
+    # Setup.
+    expected_replies = reference_model.handle_sell_msg(
+        model, account_idx, request_id, price, quantity
+    )
+
+    # Operation.
+    request = network.make_order_message(
+        network.SELL_COMMAND, request_id=request_id, price=price, quantity=quantity
+    )
+    network.send_message(clients[account_idx], request)
+
+    # Checks.
+    for recipient_idx, replies in expected_replies.items():
+        for reply in replies:
+            network.check_reply(clients[recipient_idx], reply)
+
+
+def send_cancel_buy_and_check_model(clients, model, account_idx, request_id):
+    # Setup.
+    expected_replies = reference_model.handle_cancel_buy_msg(model, account_idx, request_id)
+
+    # Operation.
+    request = network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=request_id)
+    network.send_message(clients[account_idx], request)
+
+    # Checks.
+    for reply in expected_replies[account_idx]:
+        network.check_reply(clients[account_idx], reply)
+
+
+def send_cancel_sell_and_check_model(clients, model, account_idx, request_id):
+    # Setup.
+    expected_replies = reference_model.handle_cancel_sell_msg(model, account_idx, request_id)
+
+    # Operation.
+    request = network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=request_id)
+    network.send_message(clients[account_idx], request)
+
+    # Checks.
+    for reply in expected_replies[account_idx]:
+        network.check_reply(clients[account_idx], reply)
+
+
+def test_random_orders_match_an_independent_account_and_order_book_model():
+    with network.running_server("randomized_reference_model"):
+        # Setup: eight accounts with identical starting cash and shares.
+        # Fixed seed means a failure can be reproduced with the same commands.
+        random_numbers = random.Random(82419)
+        model = reference_model.ModelState(account_count=8)
+        clients = []
+        for account_idx in range(8):
+            client = network.connect_client()
+            network.register_and_login(client, user_id=600 + account_idx)
+            network.deposit_cash(client, amount=1000000)
+            network.deposit_shares(client, amount=1000)
+            clients.append(client)
+        commands = [
+            network.BUY_COMMAND,
+            network.SELL_COMMAND,
+            network.CANCEL_BUY_COMMAND,
+            network.CANCEL_SELL_COMMAND,
+        ]
+        command_weights = [35, 35, 15, 15]
+        # Include invalid values and bitmap boundaries deliberately.
+        candidate_prices = [0, 1, 63, 64, 90, 99, 100, 101, 110, 4095, 4096, 99999, 100000]
+        candidate_quantities = [0, 1, 2, 3, 5, 10, 100000]
+
+        # Operation and checks: compare every command's replies immediately.
+        for step in range(2500):
+            account_idx = random_numbers.randrange(8)
+            command = random_numbers.choices(commands, command_weights)[0]
+            request_id = random_numbers.randrange(1, 100)
+            price = random_numbers.choice(candidate_prices)
+            quantity = random_numbers.choice(candidate_quantities)
+            try:
+                if command == network.BUY_COMMAND:
+                    send_buy_and_check_model(
+                        clients, model, account_idx, request_id, price, quantity
+                    )
+                elif command == network.SELL_COMMAND:
+                    send_sell_and_check_model(
+                        clients, model, account_idx, request_id, price, quantity
+                    )
+                elif command == network.CANCEL_BUY_COMMAND:
+                    send_cancel_buy_and_check_model(clients, model, account_idx, request_id)
+                elif command == network.CANCEL_SELL_COMMAND:
+                    send_cancel_sell_and_check_model(clients, model, account_idx, request_id)
+            except Exception as error:
+                raise AssertionError(
+                    f"Random step {step}: account={account_idx}, command={command}, "
+                    f"request_id={request_id}, price={price}, quantity={quantity}"
+                ) from error
+
+        # Checks: cancel all remaining orders so no assets stay reserved.
+        for account_idx, request_id in list(model.buy_orders):
+            send_cancel_buy_and_check_model(clients, model, account_idx, request_id)
+        for account_idx, request_id in list(model.sell_orders):
+            send_cancel_sell_and_check_model(clients, model, account_idx, request_id)
+        assert not model.buy_orders, "All model buys should be cancelled"
+        assert not model.sell_orders, "All model sells should be cancelled"
+
+        # Checks: there is no balance-query command, so probe exact balances.
+        # A buy at one cent for balance+1 shares must fail; balance shares must
+        # succeed. Then cancel it to restore the cash before checking inventory.
+        for account_idx in range(8):
+            expected_cash = model.accounts[account_idx].balance
+            send_buy_and_check_model(clients, model, account_idx, 5000, 1, expected_cash + 1)
+            if expected_cash > 0:
+                send_buy_and_check_model(clients, model, account_idx, 5001, 1, expected_cash)
+                send_cancel_buy_and_check_model(clients, model, account_idx, 5001)
+
+            expected_shares = model.accounts[account_idx].shares
+            send_sell_and_check_model(clients, model, account_idx, 5002, 99999, expected_shares + 1)
+            if expected_shares > 0:
+                send_sell_and_check_model(clients, model, account_idx, 5003, 99999, expected_shares)
+                send_cancel_sell_and_check_model(clients, model, account_idx, 5003)
+
+        total_cash = 0
+        total_shares = 0
+        for account in model.accounts:
+            total_cash += account.balance
+            total_shares += account.shares
+        assert total_cash == 8000000, "Trading must conserve total cash"
+        assert total_shares == 8000, "Trading must conserve total shares"
+
+
+def test_cancel_buy_removes_the_middle():
+    with network.running_server("cancel_buy_middle"):
+        # Setup: place the FIFO orders in the order shown below.
+        alice = network.connect_client()
+        network.register_and_login(alice, user_id=201)
+        network.deposit_cash(alice, amount=10000)
+        for request_id in [60, 61, 62]:
+            network.send_message(
+                alice,
+                network.make_order_message(
+                    network.BUY_COMMAND, request_id=request_id, price=100, quantity=1
+                ),
+            )
+            network.check_reply(
+                alice,
+                network.make_order_message(
+                    network.BUY_ORDER_IN_BOOK_CODE, request_id=request_id, price=100, quantity=1
+                ),
+            )
+
+        # Operation: cancel the middle.
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=61)
+        )
+
+        # Checks: exact cancellation details, and it cannot be cancelled again.
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.CANCEL_BUY_SUCCESS_CODE, request_id=61, price=100, quantity=1
+            ),
+        )
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=61)
+        )
+        network.check_reply(
+            alice, network.make_order_message(network.CANCEL_BUY_FAILURE_CODE, request_id=61)
+        )
+        # Other orders must still exist with their original remaining quantities.
+        for request_id in [60, 62]:
+            network.send_message(
+                alice, network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=request_id)
+            )
+            network.check_reply(
+                alice,
+                network.make_order_message(
+                    network.CANCEL_BUY_SUCCESS_CODE, request_id=request_id, price=100, quantity=1
+                ),
+            )
+
+
+def test_cancel_buy_removes_the_head():
+    with network.running_server("cancel_buy_head"):
+        # Setup: place the FIFO orders in the order shown below.
+        alice = network.connect_client()
+        network.register_and_login(alice, user_id=201)
+        network.deposit_cash(alice, amount=10000)
+        for request_id in [60, 61, 62]:
+            network.send_message(
+                alice,
+                network.make_order_message(
+                    network.BUY_COMMAND, request_id=request_id, price=100, quantity=1
+                ),
+            )
+            network.check_reply(
+                alice,
+                network.make_order_message(
+                    network.BUY_ORDER_IN_BOOK_CODE, request_id=request_id, price=100, quantity=1
+                ),
+            )
+
+        # Operation: cancel the head.
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=60)
+        )
+
+        # Checks: exact cancellation details, and it cannot be cancelled again.
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.CANCEL_BUY_SUCCESS_CODE, request_id=60, price=100, quantity=1
+            ),
+        )
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=60)
+        )
+        network.check_reply(
+            alice, network.make_order_message(network.CANCEL_BUY_FAILURE_CODE, request_id=60)
+        )
+        # Other orders must still exist with their original remaining quantities.
+        for request_id in [61, 62]:
+            network.send_message(
+                alice, network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=request_id)
+            )
+            network.check_reply(
+                alice,
+                network.make_order_message(
+                    network.CANCEL_BUY_SUCCESS_CODE, request_id=request_id, price=100, quantity=1
+                ),
+            )
+
+
+def test_cancel_buy_removes_the_tail():
+    with network.running_server("cancel_buy_tail"):
+        # Setup: place the FIFO orders in the order shown below.
+        alice = network.connect_client()
+        network.register_and_login(alice, user_id=201)
+        network.deposit_cash(alice, amount=10000)
+        for request_id in [60, 61, 62]:
+            network.send_message(
+                alice,
+                network.make_order_message(
+                    network.BUY_COMMAND, request_id=request_id, price=100, quantity=1
+                ),
+            )
+            network.check_reply(
+                alice,
+                network.make_order_message(
+                    network.BUY_ORDER_IN_BOOK_CODE, request_id=request_id, price=100, quantity=1
+                ),
+            )
+
+        # Operation: cancel the tail.
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=62)
+        )
+
+        # Checks: exact cancellation details, and it cannot be cancelled again.
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.CANCEL_BUY_SUCCESS_CODE, request_id=62, price=100, quantity=1
+            ),
+        )
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=62)
+        )
+        network.check_reply(
+            alice, network.make_order_message(network.CANCEL_BUY_FAILURE_CODE, request_id=62)
+        )
+        # Other orders must still exist with their original remaining quantities.
+        for request_id in [60, 61]:
+            network.send_message(
+                alice, network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=request_id)
+            )
+            network.check_reply(
+                alice,
+                network.make_order_message(
+                    network.CANCEL_BUY_SUCCESS_CODE, request_id=request_id, price=100, quantity=1
+                ),
+            )
+
+
+def test_cancel_buy_removes_the_only_order():
+    with network.running_server("cancel_buy_only_order"):
+        # Setup: place the FIFO orders in the order shown below.
+        alice = network.connect_client()
+        network.register_and_login(alice, user_id=201)
+        network.deposit_cash(alice, amount=10000)
+        for request_id in [60]:
+            network.send_message(
+                alice,
+                network.make_order_message(
+                    network.BUY_COMMAND, request_id=request_id, price=100, quantity=1
+                ),
+            )
+            network.check_reply(
+                alice,
+                network.make_order_message(
+                    network.BUY_ORDER_IN_BOOK_CODE, request_id=request_id, price=100, quantity=1
+                ),
+            )
+
+        # Operation: cancel the only order.
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=60)
+        )
+
+        # Checks: exact cancellation details, and it cannot be cancelled again.
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.CANCEL_BUY_SUCCESS_CODE, request_id=60, price=100, quantity=1
+            ),
+        )
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_BUY_COMMAND, request_id=60)
+        )
+        network.check_reply(
+            alice, network.make_order_message(network.CANCEL_BUY_FAILURE_CODE, request_id=60)
+        )
+
+
+def test_cancel_sell_removes_the_middle():
+    with network.running_server("cancel_sell_middle"):
+        # Setup: place the FIFO orders in the order shown below.
+        alice = network.connect_client()
+        network.register_and_login(alice, user_id=201)
+        network.deposit_shares(alice, amount=100)
+        for request_id in [60, 61, 62]:
+            network.send_message(
+                alice,
+                network.make_order_message(
+                    network.SELL_COMMAND, request_id=request_id, price=100, quantity=1
+                ),
+            )
+            network.check_reply(
+                alice,
+                network.make_order_message(
+                    network.SELL_ORDER_IN_BOOK_CODE, request_id=request_id, price=100, quantity=1
+                ),
+            )
+
+        # Operation: cancel the middle.
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=61)
+        )
+
+        # Checks: exact cancellation details, and it cannot be cancelled again.
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.CANCEL_SELL_SUCCESS_CODE, request_id=61, price=100, quantity=1
+            ),
+        )
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=61)
+        )
+        network.check_reply(
+            alice, network.make_order_message(network.CANCEL_SELL_FAILURE_CODE, request_id=61)
+        )
+        # Other orders must still exist with their original remaining quantities.
+        for request_id in [60, 62]:
+            network.send_message(
+                alice,
+                network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=request_id),
+            )
+            network.check_reply(
+                alice,
+                network.make_order_message(
+                    network.CANCEL_SELL_SUCCESS_CODE, request_id=request_id, price=100, quantity=1
+                ),
+            )
+
+
+def test_cancel_sell_removes_the_head():
+    with network.running_server("cancel_sell_head"):
+        # Setup: place the FIFO orders in the order shown below.
+        alice = network.connect_client()
+        network.register_and_login(alice, user_id=201)
+        network.deposit_shares(alice, amount=100)
+        for request_id in [60, 61, 62]:
+            network.send_message(
+                alice,
+                network.make_order_message(
+                    network.SELL_COMMAND, request_id=request_id, price=100, quantity=1
+                ),
+            )
+            network.check_reply(
+                alice,
+                network.make_order_message(
+                    network.SELL_ORDER_IN_BOOK_CODE, request_id=request_id, price=100, quantity=1
+                ),
+            )
+
+        # Operation: cancel the head.
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=60)
+        )
+
+        # Checks: exact cancellation details, and it cannot be cancelled again.
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.CANCEL_SELL_SUCCESS_CODE, request_id=60, price=100, quantity=1
+            ),
+        )
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=60)
+        )
+        network.check_reply(
+            alice, network.make_order_message(network.CANCEL_SELL_FAILURE_CODE, request_id=60)
+        )
+        # Other orders must still exist with their original remaining quantities.
+        for request_id in [61, 62]:
+            network.send_message(
+                alice,
+                network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=request_id),
+            )
+            network.check_reply(
+                alice,
+                network.make_order_message(
+                    network.CANCEL_SELL_SUCCESS_CODE, request_id=request_id, price=100, quantity=1
+                ),
+            )
+
+
+def test_cancel_sell_removes_the_tail():
+    with network.running_server("cancel_sell_tail"):
+        # Setup: place the FIFO orders in the order shown below.
+        alice = network.connect_client()
+        network.register_and_login(alice, user_id=201)
+        network.deposit_shares(alice, amount=100)
+        for request_id in [60, 61, 62]:
+            network.send_message(
+                alice,
+                network.make_order_message(
+                    network.SELL_COMMAND, request_id=request_id, price=100, quantity=1
+                ),
+            )
+            network.check_reply(
+                alice,
+                network.make_order_message(
+                    network.SELL_ORDER_IN_BOOK_CODE, request_id=request_id, price=100, quantity=1
+                ),
+            )
+
+        # Operation: cancel the tail.
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=62)
+        )
+
+        # Checks: exact cancellation details, and it cannot be cancelled again.
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.CANCEL_SELL_SUCCESS_CODE, request_id=62, price=100, quantity=1
+            ),
+        )
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=62)
+        )
+        network.check_reply(
+            alice, network.make_order_message(network.CANCEL_SELL_FAILURE_CODE, request_id=62)
+        )
+        # Other orders must still exist with their original remaining quantities.
+        for request_id in [60, 61]:
+            network.send_message(
+                alice,
+                network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=request_id),
+            )
+            network.check_reply(
+                alice,
+                network.make_order_message(
+                    network.CANCEL_SELL_SUCCESS_CODE, request_id=request_id, price=100, quantity=1
+                ),
+            )
+
+
+def test_cancel_sell_removes_the_only_order():
+    with network.running_server("cancel_sell_only_order"):
+        # Setup: place the FIFO orders in the order shown below.
+        alice = network.connect_client()
+        network.register_and_login(alice, user_id=201)
+        network.deposit_shares(alice, amount=100)
+        for request_id in [60]:
+            network.send_message(
+                alice,
+                network.make_order_message(
+                    network.SELL_COMMAND, request_id=request_id, price=100, quantity=1
+                ),
+            )
+            network.check_reply(
+                alice,
+                network.make_order_message(
+                    network.SELL_ORDER_IN_BOOK_CODE, request_id=request_id, price=100, quantity=1
+                ),
+            )
+
+        # Operation: cancel the only order.
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=60)
+        )
+
+        # Checks: exact cancellation details, and it cannot be cancelled again.
+        network.check_reply(
+            alice,
+            network.make_order_message(
+                network.CANCEL_SELL_SUCCESS_CODE, request_id=60, price=100, quantity=1
+            ),
+        )
+        network.send_message(
+            alice, network.make_order_message(network.CANCEL_SELL_COMMAND, request_id=60)
+        )
+        network.check_reply(
+            alice, network.make_order_message(network.CANCEL_SELL_FAILURE_CODE, request_id=60)
+        )
+
+
+if __name__ == "__main__":
+    raise SystemExit(
+        network.run_tests(
+            [
+                test_registering_a_new_account_succeeds,
+                test_registering_an_existing_user_id_fails,
+                test_login_with_an_unknown_user_id_fails_without_creating_an_account,
+                test_login_with_the_wrong_password_fails,
+                test_logged_in_session_cannot_log_in_again,
+                test_account_cannot_be_logged_in_on_two_connections,
+                test_logout_releases_the_account_for_another_connection,
+                test_login_waits_for_a_complete_16_byte_message,
+                test_pipelined_commands_are_processed_in_connection_order,
+                test_unknown_command_is_rejected,
+                test_logout_requires_login,
+                test_cash_deposit_requires_login,
+                test_share_deposit_requires_login,
+                test_buy_requires_login,
+                test_sell_requires_login,
+                test_cancel_buy_requires_login,
+                test_cancel_sell_requires_login,
+                test_zero_cash_deposit_is_rejected,
+                test_zero_share_deposit_is_rejected,
+                test_buy_fills_sellers_in_fifo_order_and_reports_each_fill,
+                test_non_crossing_buy_and_sell_both_rest_until_cancelled,
+                test_buy_self_trade_rejection_reports_only_the_unfilled_remainder,
+                test_sell_self_trade_rejection_reports_only_the_unfilled_remainder,
+                test_cancel_buy_cannot_cancel_another_account,
+                test_duplicate_buy_request_id_does_not_replace_the_original_order,
+                test_cancel_sell_cannot_cancel_another_account,
+                test_duplicate_sell_request_id_does_not_replace_the_original_order,
+                test_offline_sell_can_fill_and_be_cancelled_after_reconnect,
+                test_explicit_close_command_releases_the_account,
+                test_repeated_partial_message_disconnects_do_not_leak_sessions,
+                test_repeated_disconnects_with_deposit_replies_pending_do_not_leak_sessions,
+                test_repeated_explicit_closes_do_not_leak_sessions,
+                test_32_clients_can_submit_orders_concurrently,
+                test_large_sweep_settles_even_when_the_buyer_is_disconnected,
+                test_random_orders_match_an_independent_account_and_order_book_model,
+                test_cancel_buy_removes_the_middle,
+                test_cancel_buy_removes_the_head,
+                test_cancel_buy_removes_the_tail,
+                test_cancel_buy_removes_the_only_order,
+                test_cancel_sell_removes_the_middle,
+                test_cancel_sell_removes_the_head,
+                test_cancel_sell_removes_the_tail,
+                test_cancel_sell_removes_the_only_order,
+            ]
+        )
+    )
