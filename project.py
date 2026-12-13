@@ -22,6 +22,7 @@ import urllib.request
 PROJECT_ROOT = Path(__file__).resolve().parent
 TEST_FILES = {
     "matching": "tests/test_matching.cpp",
+    "announce": "tests/test_announce.cpp",
     "cancel_replies": "tests/test_cancel_replies.cpp",
     "end_to_end": "tests/test_server.py",
     "accept_reset": "tests/test_accept_reset.py",
@@ -121,7 +122,11 @@ def cmake_is_available():
 
 def boost_headers_are_available(include_directory):
     version_file = include_directory / "boost/version.hpp"
-    if not version_file.is_file() or not (include_directory / "boost/asio.hpp").is_file():
+    if (
+        not version_file.is_file()
+        or not (include_directory / "boost/asio.hpp").is_file()
+        or not (include_directory / "boost/circular_buffer.hpp").is_file()
+    ):
         return False
     version = re.search(r"#define BOOST_VERSION\s+(\d+)", version_file.read_text(encoding="utf-8"))
     return version is not None and int(version.group(1)) >= 107400
@@ -391,8 +396,18 @@ def setup_windows(no_install, vcpkg_root, sanitize):
             )
         run_command([bootstrap, "-disableMetrics"])
     if not boost_headers_are_available(vcpkg_root / "installed/x64-windows/include"):
-        require_installation_allowed(no_install, "Boost.Asio in vcpkg (x64-windows)")
-        run_command([vcpkg, "install", "boost-asio:x64-windows", "--disable-metrics"])
+        require_installation_allowed(
+            no_install, "Boost.Asio and Boost.CircularBuffer in vcpkg (x64-windows)"
+        )
+        run_command(
+            [
+                vcpkg,
+                "install",
+                "boost-asio:x64-windows",
+                "boost-circular-buffer:x64-windows",
+                "--disable-metrics",
+            ]
+        )
 
 
 def configure_project(arguments, build_directory, vcpkg_root):
@@ -552,7 +567,7 @@ def test_project(arguments, build_directory):
     check_server_port_is_available()
     build_project(arguments, build_directory)
     if arguments.case is not None:
-        if arguments.suite in ("matching", "cancel_replies"):
+        if Path(TEST_FILES[arguments.suite]).suffix == ".cpp":
             executable = executable_path(
                 build_directory, "test_" + arguments.suite, arguments.sanitize
             )

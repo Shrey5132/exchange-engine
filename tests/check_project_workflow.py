@@ -1,7 +1,7 @@
 """Exercise project.py as a user would, after project.py setup has completed.
 
 CI runs this on each OS in both normal and sanitizer modes. This checks the
-launcher itself; the 69 server scenarios are still run separately by CTest.
+launcher itself; the server scenarios are still run separately by CTest.
 """
 
 import argparse

@@ -1,5 +1,7 @@
 /*
 improvements to test:
+    - TCP read buffer increase size (via some option)
+    - TCP acting as a buffer vs SPSC queue + engine thread
     - batch read and writes
     - std::queue vs boost::circular_buffer for write_buffers
     - std::unordered_map vs absl::flat_hash_map for user_id_to_account_idx
@@ -25,6 +27,7 @@ features left to add:
 #include <array>
 #include <bit>
 #include <boost/asio.hpp>
+#include <boost/circular_buffer.hpp>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -34,6 +37,10 @@ features left to add:
 
 constexpr const char* IP_ADDRESS = "127.0.0.1";
 constexpr std::uint32_t PORT = 9000;
+constexpr const char* ANNOUNCE_IP_ADDRESS = "239.255.0.1";
+constexpr std::uint32_t ANNOUNCE_PORT = 9001;
+// use loopback for local bots, select this machine's LAN IPv4 address for a LAN feed
+constexpr const char* ANNOUNCE_INTERFACE = "127.0.0.1";
 
 constexpr std::uint32_t NULL_IDX = UINT32_MAX;
 
@@ -53,6 +60,7 @@ constexpr std::uint32_t L2_SELL_BITMAP_SIZE = (L1_SELL_BITMAP_SIZE + 63) / 64;
 
 constexpr std::uint32_t MSG_SIZE = 16;
 constexpr std::uint32_t MAX_WRITE_BUFFERS = 100;
+constexpr std::uint32_t MAX_ANNOUNCE_BUFFERS = 1000;
 
 using Message = std::array<std::uint8_t, MSG_SIZE>;
 
@@ -102,11 +110,23 @@ constexpr std::uint8_t CANCEL_BUY_SUCCESS_CODE = 0x0A;
 constexpr std::uint8_t CANCEL_SELL_FAILURE_CODE = 0x0B;
 constexpr std::uint8_t CANCEL_SELL_SUCCESS_CODE = 0x0C;
 
+Message TRADE_TEMPLATE = {
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+};
+
 boost::asio::io_context io;
 boost::asio::ip::tcp::acceptor acceptor(io, 
         boost::asio::ip::tcp::endpoint(
             boost::asio::ip::make_address(IP_ADDRESS), PORT));
 using TCPSocket = boost::asio::ip::tcp::socket;
+
+boost::asio::ip::udp::socket announce_socket(io, boost::asio::ip::udp::v4());
+boost::asio::ip::udp::endpoint announce_destination(
+    boost::asio::ip::make_address(ANNOUNCE_IP_ADDRESS), ANNOUNCE_PORT);
+boost::circular_buffer<Message> announce_buffers(MAX_ANNOUNCE_BUFFERS);
+
+std::uint32_t trade_msg_id = 0;
 
 struct Account {
     std::uint64_t user_id;
@@ -131,8 +151,8 @@ std::array<ClientSession, MAX_SESSIONS> sessions;
 std::vector<std::uint32_t> free_session_slots;
 
 struct OrderNode {
-    std::uint32_t prev = NULL_IDX;
-    std::uint32_t next = NULL_IDX;
+    std::uint32_t prev;
+    std::uint32_t next;
     std::uint32_t account_idx;
     std::uint32_t request_id;
     std::uint32_t price;
@@ -164,6 +184,8 @@ void write_msg(std::uint32_t session_idx, const Message& msg);
 void write_msg_loop(std::uint32_t session_idx);
 void close_session(std::uint32_t session_idx);
 void release_session(std::uint32_t session_idx);
+void announce_msg(const Message& msg);
+void announce_msg_loop();
 
 void handle_msg(std::uint32_t session_idx, Message& msg);
 void handle_open_account_msg(std::uint32_t session_idx, Message &msg);
@@ -292,6 +314,27 @@ void close_session(std::uint32_t session_idx) {
 void release_session(std::uint32_t session_idx) {
     sessions[session_idx].write_buffers = std::queue<Message>();
     free_session_slots.push_back(session_idx);
+}
+
+void announce_msg(const Message& msg) {
+    // drop new announcements when full
+    if (announce_buffers.full())
+        return;
+    announce_buffers.push_back(msg);
+    if (announce_buffers.size() == 1)
+        announce_msg_loop();
+}
+
+void announce_msg_loop() {
+    announce_socket.async_send_to(
+        boost::asio::buffer(announce_buffers.front()), announce_destination,
+        [](boost::system::error_code ec, std::size_t) {
+            if (ec)
+                std::cout << "announcement failed: " << ec.message();
+            announce_buffers.pop_front();
+            if (!announce_buffers.empty())
+                announce_msg_loop();
+        });
 }
 
 void handle_msg(std::uint32_t session_idx, Message& msg) {
@@ -486,7 +529,14 @@ void handle_buy_msg(std::uint32_t session_idx, Message& msg) {
             std::memcpy(FILL_SELL_TEMPLATE.data() + 12, &fill_quantity, 4);
             write_msg(seller.session_idx, FILL_SELL_TEMPLATE);
         }
-        
+
+        // announce trade
+        std::memcpy(TRADE_TEMPLATE.data() + 4, &trade_msg_id, 4);
+        ++trade_msg_id;
+        std::memcpy(TRADE_TEMPLATE.data() + 8, &best_ask, 4);
+        std::memcpy(TRADE_TEMPLATE.data() + 12, &fill_quantity, 4);
+        announce_msg(TRADE_TEMPLATE);
+
         if (rest_o.quantity == 0) {
             std::uint32_t rest_o_idx = rest_o_ll.head_idx;
             if (rest_o_ll.head_idx == rest_o_ll.tail_idx) {
@@ -654,6 +704,13 @@ void handle_sell_msg(std::uint32_t session_idx, Message& msg) {
             write_msg(buyer.session_idx, FILL_BUY_TEMPLATE);
         }
 
+        // announce trade
+        std::memcpy(TRADE_TEMPLATE.data() + 4, &trade_msg_id, 4);
+        ++trade_msg_id;
+        std::memcpy(TRADE_TEMPLATE.data() + 8, &best_bid, 4);
+        std::memcpy(TRADE_TEMPLATE.data() + 12, &fill_quantity, 4);
+        announce_msg(TRADE_TEMPLATE);
+
         if (rest_o.quantity == 0) {
             std::uint32_t rest_o_idx = rest_o_ll.head_idx;
             if (rest_o_ll.head_idx == rest_o_ll.tail_idx) {
@@ -815,6 +872,11 @@ void handle_cancel_sell_msg(std::uint32_t session_idx, Message& msg) {
 }
 
 int main() {
+    announce_socket.set_option(boost::asio::ip::multicast::outbound_interface(
+        boost::asio::ip::make_address_v4(ANNOUNCE_INTERFACE)));
+    announce_socket.set_option(boost::asio::ip::multicast::enable_loopback(true));
+    announce_socket.set_option(boost::asio::ip::multicast::hops(1));
+
     free_session_slots.reserve(MAX_SESSIONS);
     for (std::uint32_t i = 0; i < MAX_SESSIONS; ++i)
         free_session_slots.push_back(i);

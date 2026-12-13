@@ -28,6 +28,7 @@ For this version, I also want performance work to be systematic: establish repro
 - Orders remain in the book after logout or disconnect.
 - Multiple clients, fixed 16-byte messages, asynchronous reads/writes, and bounded outgoing queues.
 - Preallocated order-node pools, linked lists per price, and three-level bitmaps for finding the best bid/ask.
+- UDP multicast trade announcements for independent bots and market-data listeners.
 
 ## Setup and run
 
@@ -66,6 +67,18 @@ A single thread runs the Boost.Asio event loop. Reads complete once a full 16-by
 Matching and socket callbacks therefore share a thread; there is no engine task queue or worker thread. A large matching operation delays other callbacks. Session storage is permanent, and session slots are reused only after outstanding callbacks finish.
 
 The best-price bitmap selects a nonempty price level. Orders at that level form a doubly linked FIFO list. `head_idx` and `tail_idx` define the list boundaries; pointers beyond either boundary may be stale. Active orders are indexed by side and `(account index, client request ID)` for cancellation.
+
+Trade announcements use UDP multicast group `239.255.0.1` on port `9001`. Each 16-byte event has type 0 at byte 0, a 32-bit sequence at bytes 4–7, execution price at bytes 8–11, and executed quantity at bytes 12–15, using the same native byte order as TCP. The sequence starts at zero on server startup and wraps after 32 bits. Both matching directions generate one event per match, including matches involving an offline resting-order owner.
+
+The sender retains at most 1,000 announcements, including the one in flight. When full, it drops newly arriving events; the sequence still advances for dropped events, allowing receivers to detect gaps when a later event arrives. Send errors are logged and not retried; successful local sends do not confirm delivery to receivers. Listeners independently join the multicast group; TCP login does not subscribe a client to market data.
+
+## Receiving trade announcements
+
+Run `python project.py build`, then start `build/trade_receiver` in two separate terminals (`build/Release/trade_receiver.exe` on Windows). Run the server in another terminal. Both receivers subscribe to the same trades when orders match; UDP delivery is best-effort. Stop receivers with Ctrl+C. The example only listens; it does not submit orders.
+
+The default interface is `127.0.0.1` for same-machine testing, with multicast loopback enabled. For a multicast-capable LAN, change `ANNOUNCE_INTERFACE` in `server.cpp` to the server's LAN IPv4 address and rebuild. On each receiving machine, run `trade_receiver LOCAL_INTERFACE_IPV4` with that machine's own LAN address. The sender's multicast TTL is 1, limiting traffic to the local network; router, firewall, VPN and Wi-Fi settings can still prevent delivery. TCP order entry remains bound to `IP_ADDRESS` independently.
+
+This feed supports native multicast only. It includes no internet tunnels, relays, retransmission or historical replay. The receiver reports sequence discontinuities; these can indicate loss, reordering, duplication or a server restart. Like the existing Python tests, the example assumes its host has the same byte order as the server.
 
 ## Wire protocol
 
@@ -112,9 +125,11 @@ Order-related replies retain the request ID at bytes 4–7. Price and quantity, 
 
 The packing helpers in `tests/test_network_support.py` define the message layout; `tests/test_server.py` shows example conversations with the server.
 
+The five suites (`matching`, `cancel_replies`, `announce`, `end_to_end`, and `accept_reset`) contain 74 scenarios. Announcement checks cover bounded-queue overflow, buffer lifetime, both matching directions, and multiple multicast subscribers. CI runs the tests and launcher checks in normal and sanitizer builds on Windows, macOS, and Linux.
+
 ## Current limits
 
-- One instrument; limit orders only; no market-data feed, persistence, or account/order snapshot endpoint.
+- One instrument; limit orders only; the market-data feed reports trades, with no quotes or order-book updates, persistence, or account/order snapshot endpoint.
 - Prices from 1 to 99,999 cents; positive 32-bit quantities; 64-bit account balances and share holdings.
 - Up to 10,000 accounts, 1,000 sessions, and 100,000 resting orders per side.
 - A full order pool rejects new orders on that side even if they could immediately fill.
@@ -125,8 +140,10 @@ The packing helpers in `tests/test_network_support.py` define the message layout
 
 These are experiments to benchmark, not assumed performance improvements:
 
+- Increase the TCP socket receive-buffer size and measure its effect.
+- Compare processing directly from TCP callbacks with an SPSC queue and a separate engine thread.
 - Batch socket reads and writes.
-- Compare `std::queue` with `boost::circular_buffer` for outgoing messages.
+- Compare `std::queue` with `boost::circular_buffer` for per-session TCP outgoing messages.
 - Compare `std::unordered_map` with `absl::flat_hash_map` for account lookup and order lookup separately.
 - Identify and remove hot-path allocations, including those in queues, hash maps, and socket operations.
 - Measure the effects of struct packing on memory use and access speed.
@@ -136,7 +153,7 @@ These are experiments to benchmark, not assumed performance improvements:
 
 - Client-side abstractions for trading bots.
 - Terminal commands for human users.
-- Trade and market-data distribution over UDP.
+- Additional market-data messages beyond the existing UDP multicast trade feed.
 - Additional order types, such as market orders.
 - Evaluate persistent account storage instead of keeping everything in memory.
 
@@ -151,11 +168,14 @@ tests/test_network_support.py   Socket/process helpers and Python case selection
 tests/reference_model.py        Independent model for randomized checks
 tests/test_accept_reset.py      Accept-loop reset regression
 tests/check_project_workflow.py Checks setup reuse, selection and server launch through project.py
+examples/trade_receiver.cpp     Minimal multicast trade-feed listener
+tests/test_announce.cpp         UDP trade events, multicast subscribers and queue overflow
 tests/test_matching.cpp         Focused matching/accounting checks
 tests/test_cancel_replies.cpp   Cancellation reply checks
 tests/test_support.hpp          Shared C++ test fixture
 .github/workflows/ci.yml        Normal/sanitizer workflow checks on macOS, Linux and Windows
 ```
+
 ## License
 
 [MIT](LICENSE). Third-party dependencies retain their own licenses.

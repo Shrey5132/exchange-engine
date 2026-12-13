@@ -2,8 +2,10 @@
 /CMakeUserPresets.json
 /compile_commands.json
 /server
+/trade_receiver
 /test_matching
 /test_cancel_replies
+/test_announce
 *.o
 *.dSYM/
 *.log

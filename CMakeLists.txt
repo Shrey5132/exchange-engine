@@ -63,10 +63,14 @@ function(copy_windows_asan_runtime target)
 endfunction()
 copy_windows_asan_runtime(server)
 
+add_executable(trade_receiver examples/trade_receiver.cpp)
+target_link_libraries(trade_receiver PRIVATE project_options)
+copy_windows_asan_runtime(trade_receiver)
+
 include(CTest)
 if(BUILD_TESTING)
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
-    foreach(name IN ITEMS matching cancel_replies)
+    foreach(name IN ITEMS matching cancel_replies announce)
         add_executable(test_${name} tests/test_${name}.cpp)
         target_link_libraries(test_${name} PRIVATE project_options)
         copy_windows_asan_runtime(test_${name})
@@ -79,7 +83,7 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_accept_reset.py $<TARGET_FILE:server>
         --output-dir ${CMAKE_CURRENT_BINARY_DIR}/test-results/accept_reset)
     # Every test uses the server's fixed localhost port, including the C++ fixtures.
-    set_tests_properties(matching cancel_replies end_to_end accept_reset
+    set_tests_properties(matching cancel_replies announce end_to_end accept_reset
         PROPERTIES RUN_SERIAL TRUE TIMEOUT 120)
     if(WIN32)
         # Starting fresh server processes and reconnecting is slower on Windows.

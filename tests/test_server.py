@@ -8,6 +8,8 @@ are written directly in their scenarios.
 
 import concurrent.futures
 import random
+import socket
+import sys
 
 import reference_model
 import test_network_support as network
@@ -1574,6 +1576,64 @@ def test_cancel_sell_removes_the_only_order():
         )
 
 
+def test_multicast_subscribers_receive_trades_from_both_matching_directions():
+    # Setup: two independent listeners join the default local multicast feed.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as first, socket.socket(
+        socket.AF_INET, socket.SOCK_DGRAM
+    ) as second:
+        membership = socket.inet_aton("239.255.0.1") + socket.inet_aton("127.0.0.1")
+        for receiver in (first, second):
+            receiver.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            # Asio also sets SO_REUSEPORT for UDP reuse_address on BSD/macOS.
+            # Raw Python sockets need the equivalent option explicitly.
+            if sys.platform.startswith(("darwin", "freebsd", "openbsd", "netbsd")):
+                receiver.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            receiver.bind(("", 9001))
+            receiver.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, membership)
+            receiver.settimeout(4)
+        with network.running_server("multicast_both_directions"):
+            seller = network.connect_client()
+            buyer = network.connect_client()
+            network.register_and_login(seller, user_id=901)
+            network.register_and_login(buyer, user_id=902)
+            network.deposit_shares(seller, amount=5)
+            network.deposit_cash(buyer, amount=1000)
+
+            # Operation: an incoming buy fills a resting ask.
+            network.send_message(
+                seller, network.make_order_message(network.SELL_COMMAND, 1, 100, 2)
+            )
+            network.check_reply(
+                seller, network.make_order_message(network.SELL_ORDER_IN_BOOK_CODE, 1, 100, 2)
+            )
+            network.send_message(buyer, network.make_order_message(network.BUY_COMMAND, 1, 110, 2))
+            network.check_reply(buyer, network.make_order_message(network.FILL_BUY_CODE, 1, 100, 2))
+            network.check_reply(
+                seller, network.make_order_message(network.FILL_SELL_CODE, 1, 100, 2)
+            )
+
+            # Checks: both listeners receive the same single public event.
+            expected = network.make_order_message(0, 0, 100, 2)
+            assert first.recv(1024) == expected
+            assert second.recv(1024) == expected
+
+            # Operation: an incoming sell fills a resting bid.
+            network.send_message(buyer, network.make_order_message(network.BUY_COMMAND, 2, 90, 3))
+            network.check_reply(
+                buyer, network.make_order_message(network.BUY_ORDER_IN_BOOK_CODE, 2, 90, 3)
+            )
+            network.send_message(seller, network.make_order_message(network.SELL_COMMAND, 2, 80, 3))
+            network.check_reply(
+                seller, network.make_order_message(network.FILL_SELL_CODE, 2, 90, 3)
+            )
+            network.check_reply(buyer, network.make_order_message(network.FILL_BUY_CODE, 2, 90, 3))
+
+            # Checks: the public sequence is shared across matching directions.
+            expected = network.make_order_message(0, 1, 90, 3)
+            assert first.recv(1024) == expected
+            assert second.recv(1024) == expected
+
+
 if __name__ == "__main__":
     raise SystemExit(
         network.run_tests(
@@ -1621,6 +1681,7 @@ if __name__ == "__main__":
                 test_cancel_sell_removes_the_head,
                 test_cancel_sell_removes_the_tail,
                 test_cancel_sell_removes_the_only_order,
+                test_multicast_subscribers_receive_trades_from_both_matching_directions,
             ]
         )
     )
