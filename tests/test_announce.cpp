@@ -47,7 +47,7 @@ void test_announcement_overflow_drops_new_messages() {
         std::size_t size = receive_announcement(receiver, received);
         Message expected_message;
         expected_message.fill(expected);
-        check(size == MSG_SIZE && received == expected_message,
+        check(size == Message{}.size() && received == expected_message,
               "Expected the first two messages without corruption or overwriting");
     }
     receiver.non_blocking(true);
@@ -75,7 +75,7 @@ void test_announcement_restarts_after_queue_drains() {
         announce_msg(message);
         finish_outgoing_writes();
         Message received{};
-        check(receive_announcement(receiver, received) == MSG_SIZE,
+        check(receive_announcement(receiver, received) == Message{}.size(),
               "Expected one complete datagram");
         check(received == message, "Restarted send must contain the new message");
         check(announce_buffers.empty(), "Sender should return to idle");
@@ -89,7 +89,7 @@ void test_both_matching_directions_publish_one_event_per_fill() {
     udp::socket receiver(io, udp::endpoint(udp::v4(), 0));
     announce_destination = udp::endpoint(
         boost::asio::ip::make_address("127.0.0.1"), receiver.local_endpoint().port());
-    trade_msg_id = 0;
+    trade_seq = 0;
     connect_logged_in_client(0, 0);
     connect_logged_in_client(1, 1);
     accounts[0].shares = 10;
@@ -112,11 +112,11 @@ void test_both_matching_directions_publish_one_event_per_fill() {
     };
     for (const Message& message : expected) {
         Message received{};
-        check(receive_announcement(receiver, received) == MSG_SIZE,
+        check(receive_announcement(receiver, received) == Message{}.size(),
               "Trade event must be one 16-byte datagram");
         check(received == message, "Incorrect trade sequence, execution price or quantity");
     }
-    check(trade_msg_id == 3, "Only the three matches should create public events");
+    check(trade_seq == 3, "Only the three matches should create public events");
     receiver.non_blocking(true);
     Message extra{};
     boost::system::error_code error;
@@ -129,10 +129,10 @@ void test_multicast_delivers_trades_to_two_independent_receivers() {
     start_test(__func__);
     // Setup: join the same group and port on two separate sockets.
     reset_server_state();
-    announce_socket.set_option(boost::asio::ip::multicast::outbound_interface(
+    announce_sock.set_option(boost::asio::ip::multicast::outbound_interface(
         boost::asio::ip::make_address_v4(ANNOUNCE_INTERFACE)));
-    announce_socket.set_option(boost::asio::ip::multicast::enable_loopback(true));
-    announce_socket.set_option(boost::asio::ip::multicast::hops(1));
+    announce_sock.set_option(boost::asio::ip::multicast::enable_loopback(true));
+    announce_sock.set_option(boost::asio::ip::multicast::hops(1));
     auto group = boost::asio::ip::make_address_v4(ANNOUNCE_IP_ADDRESS);
     auto local_interface = boost::asio::ip::make_address_v4(ANNOUNCE_INTERFACE);
     udp::socket first(io, udp::v4());
@@ -144,7 +144,7 @@ void test_multicast_delivers_trades_to_two_independent_receivers() {
     second.bind(udp::endpoint(udp::v4(), first.local_endpoint().port()));
     second.set_option(boost::asio::ip::multicast::join_group(group, local_interface));
     announce_destination = udp::endpoint(group, first.local_endpoint().port());
-    trade_msg_id = 0;
+    trade_seq = 0;
     connect_logged_in_client(0, 0);
     connect_logged_in_client(1, 1);
     accounts[0].shares = 5;
@@ -163,9 +163,9 @@ void test_multicast_delivers_trades_to_two_independent_receivers() {
     };
     for (const Message& message : expected) {
         Message received{};
-        check(receive_announcement(first, received) == MSG_SIZE && received == message,
+        check(receive_announcement(first, received) == Message{}.size() && received == message,
               "First subscriber must receive the trade");
-        check(receive_announcement(second, received) == MSG_SIZE && received == message,
+        check(receive_announcement(second, received) == Message{}.size() && received == message,
               "Second subscriber must receive the same trade");
     }
 
@@ -175,7 +175,7 @@ void test_multicast_delivers_trades_to_two_independent_receivers() {
     announce_msg(next);
     finish_outgoing_writes();
     Message received{};
-    check(receive_announcement(second, received) == MSG_SIZE && received == next,
+    check(receive_announcement(second, received) == Message{}.size() && received == next,
           "Remaining subscriber must continue receiving");
 }
 

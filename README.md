@@ -29,6 +29,7 @@ For this version, I also want performance work to be systematic: establish repro
 - Multiple clients, fixed 16-byte messages, asynchronous reads/writes, and bounded outgoing queues.
 - Preallocated order-node pools, linked lists per price, and three-level bitmaps for finding the best bid/ask.
 - UDP multicast trade announcements for independent bots and market-data listeners.
+- Procedural client functions and a terminal for orders, cancellations and multicast trade reception; application state handling remains customizable.
 
 ## Setup and run
 
@@ -60,6 +61,12 @@ The server listens on `127.0.0.1:9000`. Stop it with Ctrl+C before setup, rebuil
 
 Normal builds use Release optimisations. Sanitizer builds use Debug settings with AddressSanitizer on Windows/MSVC, and AddressSanitizer plus UndefinedBehaviorSanitizer on macOS/Linux. Use normal builds for latency measurements.
 
+## Trading client
+
+The client follows the server's procedural style. Command functions dispatch to separate TCP and market-data contexts. Applications supply event handlers to consume decoded replies and trades. See [client transport and API](client/README.md).
+
+Run `python project.py terminal` in another shell while the server is running. Use `help` for commands; buy/sell orders take an explicit request ID, for example `buy 101 10000 5`. The bot example and client test suites use the same header-only API.
+
 ## Architecture
 
 A single thread runs the Boost.Asio event loop. Reads complete once a full 16-byte message is available. Its handler validates the request, updates the book/accounts synchronously, and queues replies. Outgoing messages are copied into a per-session queue and written one at a time asynchronously.
@@ -82,7 +89,7 @@ This feed supports native multicast only. It includes no internet tunnels, relay
 
 ## Wire protocol
 
-Every message is **16 bytes**, without delimiters. Integer fields are unsigned. Prices are in cents. Cash is in cents; shares and quantities are whole units. All unused request bytes should be zero.
+Every message is **16 bytes**, without delimiters. Integer fields are unsigned. Prices are in cents. Cash is in cents; shares and quantities are whole units. Unused request bytes are ignored by the server.
 
 Multi-byte integer fields use the **server host's native byte order**: the wire protocol is little-endian on a little-endian server and big-endian on a big-endian server. The server copies integer bytes directly without endian conversion. Clients must use the server's byte order when encoding requests and decoding replies, regardless of their own machine's byte order. Byte order is not negotiated over the connection; message sizes and field offsets stay the same.
 
@@ -95,13 +102,14 @@ Commands and replies have separate type namespaces, so their numeric codes overl
 | Register | 0 | Password: bytes 1–7; numeric user ID: bytes 8–15 |
 | Login | 1 | Same fields as register |
 | Logout | 2 | No additional fields |
-| Close connection | 3 | No additional fields; closes without a reply |
-| Deposit cash | 4 | 64-bit amount: bytes 8–15 |
-| Deposit shares | 5 | 64-bit amount: bytes 8–15 |
-| Buy | 6 | Request ID: bytes 4–7; price: bytes 8–11; quantity: bytes 12–15 |
-| Sell | 7 | Same fields as buy |
-| Cancel buy | 8 | Original order's request ID: bytes 4–7 |
-| Cancel sell | 9 | Original order's request ID: bytes 4–7 |
+| Deposit cash | 3 | 64-bit amount: bytes 8–15 |
+| Deposit shares | 4 | 64-bit amount: bytes 8–15 |
+| Buy | 5 | Request ID: bytes 4–7; price: bytes 8–11; quantity: bytes 12–15 |
+| Sell | 6 | Same fields as buy |
+| Cancel buy | 7 | Original order's request ID: bytes 4–7 |
+| Cancel sell | 8 | Original order's request ID: bytes 4–7 |
+
+Clients close their TCP socket to disconnect; there is no close-session command.
 
 Order request IDs must be unique among an account's currently resting orders on the same side. Cancellation uses the authenticated account and request ID; the client does not supply an account identity in order commands.
 
@@ -125,7 +133,7 @@ Order-related replies retain the request ID at bytes 4–7. Price and quantity, 
 
 The packing helpers in `tests/test_network_support.py` define the message layout; `tests/test_server.py` shows example conversations with the server.
 
-The five suites (`matching`, `cancel_replies`, `announce`, `end_to_end`, and `accept_reset`) contain 74 scenarios. Announcement checks cover bounded-queue overflow, buffer lifetime, both matching directions, and multiple multicast subscribers. CI runs the tests and launcher checks in normal and sanitizer builds on Windows, macOS, and Linux.
+Seven suites (`matching`, `cancel_replies`, `announce`, `end_to_end`, `accept_reset`, `client`, and `client_core`) contain 85 scenarios. Announcement checks cover bounded-queue overflow, buffer lifetime, both matching directions, and multiple multicast subscribers. Client checks exercise terminal and bot processes, explicit request IDs, authentication, both cancellation sides, idle fill delivery, multicast reception, dispatch behavior and shutdown. Sequence interpretation and error-reporting policy remain application responsibilities. CI runs the tests and launcher checks in normal and sanitizer builds on Windows, macOS, and Linux.
 
 ## Current limits
 
@@ -151,8 +159,8 @@ These are experiments to benchmark, not assumed performance improvements:
 
 ## Features to add
 
-- Client-side abstractions for trading bots.
-- Terminal commands for human users.
+- More bot strategies and client tools built on the shared client interface.
+- Account/order snapshots and client reconnection support.
 - Additional market-data messages beyond the existing UDP multicast trade feed.
 - Additional order types, such as market orders.
 - Evaluate persistent account storage instead of keeping everything in memory.
@@ -163,6 +171,13 @@ These are experiments to benchmark, not assumed performance improvements:
 server.cpp                      Server, protocol, accounts, matching and order books
 project.py                      Dependency setup, build/run commands and test selection
 CMakeLists.txt                  C++20 build, test targets and sanitizer option
+client/client.hpp               Header-only TCP/multicast helpers and event handler declarations
+client/terminal.cpp             Interactive commands and terminal event handlers
+client/README.md                Client commands, threading and bot usage
+examples/buy_cancel_bot.cpp     Small authenticated buy/cancel API example
+examples/socket_demo/           Standalone synchronous/asynchronous TCP learning examples
+tests/test_client.py            Terminal/bot integration checks
+tests/test_client_core.cpp      Header-only transport and dispatch checks
 tests/test_server.py            Named multi-client socket scenarios
 tests/test_network_support.py   Socket/process helpers and Python case selection
 tests/reference_model.py        Independent model for randomized checks

@@ -3,10 +3,15 @@
 /compile_commands.json
 /server
 /trade_receiver
+/terminal
+/buy_cancel_bot
 /test_matching
 /test_cancel_replies
 /test_announce
+/test_client_core
 *.o
+*.a
+*.lib
 *.dSYM/
 *.log
 __pycache__/

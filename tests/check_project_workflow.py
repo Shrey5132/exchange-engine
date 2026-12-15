@@ -140,6 +140,20 @@ def check_server_launch(options, build_directory):
                     assert chunk, "Server closed before replying"
                     reply += chunk
                 assert reply == bytes([1]) + bytes(15), "Expected invalid-command failure"
+
+            # The client target may be rebuilt while the server is running,
+            # including on Windows where rebuilding server.exe would fail.
+            terminal = subprocess.run(
+                project_command("terminal", *options),
+                cwd=ROOT,
+                input="help\nquit\n",
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            assert terminal.returncode == 0, terminal.stdout + terminal.stderr
+            assert "Connected." in terminal.stdout
+            assert "Prices and cash are integer cents" in terminal.stdout
         finally:
             # Headless Windows CI cannot rely on a terminal Ctrl+C event. taskkill
             # targets ONLY this helper's process tree, including its server child.

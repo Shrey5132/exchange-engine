@@ -23,6 +23,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 TEST_FILES = {
     "matching": "tests/test_matching.cpp",
     "announce": "tests/test_announce.cpp",
+    "client": "tests/test_client.py",
+    "client_core": "tests/test_client_core.cpp",
     "cancel_replies": "tests/test_cancel_replies.cpp",
     "end_to_end": "tests/test_server.py",
     "accept_reset": "tests/test_accept_reset.py",
@@ -478,7 +480,7 @@ def choose_vcpkg_root(arguments, build_directory):
     return Path.home() / "vcpkg"
 
 
-def build_project(arguments, build_directory):
+def build_project(arguments, build_directory, target=None):
     if not (build_directory / "CMakeCache.txt").is_file():
         raise SetupError(
             "Build directory is not configured. Run 'python project.py setup' first "
@@ -510,17 +512,18 @@ def build_project(arguments, build_directory):
         raise SetupError(
             "This directory has a different build configuration. Rerun setup with the same options as this command."
         )
-    run_command(
-        [
-            "cmake",
-            "--build",
-            build_directory,
-            "--config",
-            configuration,
-            "--parallel",
-            arguments.jobs,
-        ]
-    )
+    command = [
+        "cmake",
+        "--build",
+        build_directory,
+        "--config",
+        configuration,
+        "--parallel",
+        arguments.jobs,
+    ]
+    if target is not None:
+        command.extend(["--target", target])
+    run_command(command)
 
 
 def executable_path(build_directory, executable_name, sanitize):
@@ -613,13 +616,18 @@ def parse_arguments():
     )
     build = commands.add_parser("build", help="Rebuild after changing the code")
     run = commands.add_parser("run", help="Build and start the server")
+    terminal = commands.add_parser(
+        "terminal", help="Build and start the interactive trading client"
+    )
+    terminal.add_argument("--host", default="127.0.0.1")
+    terminal.add_argument("--port", type=int, default=9000)
     test = commands.add_parser("test", help="List or run all tests, one suite, or one named case")
     test.add_argument("suite", nargs="?", choices=list(TEST_FILES))
     test.add_argument("--case", help="Run just this function from the selected suite")
     test.add_argument(
         "--list", action="store_true", help="List named cases without building or running anything"
     )
-    for command in [setup, build, run, test]:
+    for command in [setup, build, run, terminal, test]:
         command.add_argument(
             "--sanitize",
             action="store_true",
@@ -684,6 +692,18 @@ def main():
     elif arguments.command == "run":
         build_project(arguments, build_directory)
         run_command([executable_path(build_directory, "server", arguments.sanitize)])
+    elif arguments.command == "terminal":
+        if not 1 <= arguments.port <= 65535:
+            raise SetupError("--port must be between 1 and 65535")
+        # The server may already be running: build only the separate client target.
+        build_project(arguments, build_directory, target="terminal")
+        run_command(
+            [
+                executable_path(build_directory, "terminal", arguments.sanitize),
+                arguments.host,
+                str(arguments.port),
+            ]
+        )
     elif arguments.command == "test":
         test_project(arguments, build_directory)
 

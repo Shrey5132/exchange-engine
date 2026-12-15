@@ -35,12 +35,17 @@ features left to add:
 #include <unordered_map>
 #include <vector>
 
+using Message = std::array<std::uint8_t, 16>;
+namespace asio = boost::asio;
+using tcp = asio::ip::tcp;
+using udp = asio::ip::udp;
+
 constexpr const char* IP_ADDRESS = "127.0.0.1";
 constexpr std::uint32_t PORT = 9000;
 constexpr const char* ANNOUNCE_IP_ADDRESS = "239.255.0.1";
 constexpr std::uint32_t ANNOUNCE_PORT = 9001;
 // use loopback for local bots, select this machine's LAN IPv4 address for a LAN feed
-constexpr const char* ANNOUNCE_INTERFACE = "127.0.0.1";
+constexpr const char* ANNOUNCE_INTERFACE = IP_ADDRESS;
 
 constexpr std::uint32_t NULL_IDX = UINT32_MAX;
 
@@ -49,7 +54,7 @@ constexpr std::uint32_t MAX_SESSIONS = 1000;
 constexpr std::uint32_t MAX_BUY_ORDERS = 100000;
 constexpr std::uint32_t MAX_SELL_ORDERS = 100000;
 
-// largest allowed value of these constants (given the current architecture) = 64^3 = 262144
+// largest allowed value of these constants in the current architecture = 64^3 = 262144
 constexpr std::uint32_t MAX_BUY_PRICE_LEVELS = 100000; 
 constexpr std::uint32_t MAX_SELL_PRICE_LEVELS = 100000;
 
@@ -58,49 +63,31 @@ constexpr std::uint32_t L1_SELL_BITMAP_SIZE = (MAX_SELL_PRICE_LEVELS + 63) / 64;
 constexpr std::uint32_t L2_BUY_BITMAP_SIZE = (L1_BUY_BITMAP_SIZE + 63) / 64;
 constexpr std::uint32_t L2_SELL_BITMAP_SIZE = (L1_SELL_BITMAP_SIZE + 63) / 64;
 
-constexpr std::uint32_t MSG_SIZE = 16;
 constexpr std::uint32_t MAX_WRITE_BUFFERS = 100;
 constexpr std::uint32_t MAX_ANNOUNCE_BUFFERS = 1000;
-
-using Message = std::array<std::uint8_t, MSG_SIZE>;
 
 // implies "command led to some meaningful changes"
 // guarantees the end of execution of the command
 constexpr std::uint8_t SUCCESS_CODE = 0x00;
-constexpr Message SUCCESS = {
-    SUCCESS_CODE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-};
+constexpr Message SUCCESS = {SUCCESS_CODE};
 
 // implies "command led to no meaningful changes" (it may still change garbage data)
 // guarantees the end of execution of the command
 constexpr std::uint8_t FAILURE_CODE = 0x01;
-constexpr Message FAILURE = {
-    FAILURE_CODE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-};
+constexpr Message FAILURE = {FAILURE_CODE};
 
 // guarantees the end of execution of the command
 constexpr std::uint8_t SERVER_ERROR_CODE = 0x02;
-constexpr Message SERVER_ERROR = {
-    SERVER_ERROR_CODE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-};
+constexpr Message SERVER_ERROR = {SERVER_ERROR_CODE};
 
 constexpr std::uint8_t REJECT_BUY_CODE = 0x03;
 constexpr std::uint8_t REJECT_SELL_CODE = 0x04;
 
 constexpr std::uint8_t FILL_BUY_CODE = 0x05;
-Message FILL_BUY_TEMPLATE = {
-    FILL_BUY_CODE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-};
+Message FILL_BUY_TEMPLATE = {FILL_BUY_CODE};
 
 constexpr std::uint8_t FILL_SELL_CODE = 0x06;
-Message FILL_SELL_TEMPLATE = {
-    FILL_SELL_CODE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-};
+Message FILL_SELL_TEMPLATE = {FILL_SELL_CODE};
 
 constexpr std::uint8_t BUY_ORDER_IN_BOOK_CODE = 0x07;
 constexpr std::uint8_t SELL_ORDER_IN_BOOK_CODE = 0x08;
@@ -110,23 +97,16 @@ constexpr std::uint8_t CANCEL_BUY_SUCCESS_CODE = 0x0A;
 constexpr std::uint8_t CANCEL_SELL_FAILURE_CODE = 0x0B;
 constexpr std::uint8_t CANCEL_SELL_SUCCESS_CODE = 0x0C;
 
-Message TRADE_TEMPLATE = {
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-};
+std::uint32_t trade_seq = 0;
+Message TRADE_TEMPLATE;
 
-boost::asio::io_context io;
-boost::asio::ip::tcp::acceptor acceptor(io, 
-        boost::asio::ip::tcp::endpoint(
-            boost::asio::ip::make_address(IP_ADDRESS), PORT));
-using TCPSocket = boost::asio::ip::tcp::socket;
+asio::io_context io;
+tcp::acceptor acceptor(io, tcp::endpoint(asio::ip::make_address(IP_ADDRESS), PORT));
 
-boost::asio::ip::udp::socket announce_socket(io, boost::asio::ip::udp::v4());
-boost::asio::ip::udp::endpoint announce_destination(
-    boost::asio::ip::make_address(ANNOUNCE_IP_ADDRESS), ANNOUNCE_PORT);
+udp::socket announce_sock(io, udp::v4());
+udp::endpoint announce_destination(
+    asio::ip::make_address(ANNOUNCE_IP_ADDRESS), ANNOUNCE_PORT);
 boost::circular_buffer<Message> announce_buffers(MAX_ANNOUNCE_BUFFERS);
-
-std::uint32_t trade_msg_id = 0;
 
 struct Account {
     std::uint64_t user_id;
@@ -140,7 +120,7 @@ std::uint32_t accounts_size = 0;
 std::unordered_map<uint64_t, std::uint32_t> user_id_to_account_idx;
 
 struct ClientSession {
-    TCPSocket sock = TCPSocket(io);
+    tcp::socket sock = tcp::socket(io);
     Message read_buffer;
     std::queue<Message> write_buffers;
     bool active = false;
@@ -177,8 +157,7 @@ std::uint64_t L3_SELL_BITMAP = 0;
 std::unordered_map<std::uint64_t, std::uint32_t> buy_order_id_to_idx;
 std::unordered_map<std::uint64_t, std::uint32_t> sell_order_id_to_idx;
 
-void accept_clients_loop();
-void open_session(std::uint32_t session_idx, TCPSocket sock);
+void accept_client_loop();
 void read_msg_loop(std::uint32_t session_idx);
 void write_msg(std::uint32_t session_idx, const Message& msg);
 void write_msg_loop(std::uint32_t session_idx);
@@ -188,67 +167,64 @@ void announce_msg(const Message& msg);
 void announce_msg_loop();
 
 void handle_msg(std::uint32_t session_idx, Message& msg);
-void handle_open_account_msg(std::uint32_t session_idx, Message &msg);
-void handle_login_msg(std::uint32_t session_idx, Message &msg);
-void handle_logout_msg(std::uint32_t session_idx, Message &msg);
-void handle_close_session_msg(std::uint32_t session_idx, Message &msg);
-void handle_deposit_cash_msg(std::uint32_t session_idx, Message &msg);
-void handle_deposit_shares_msg(std::uint32_t session_idx, Message &msg);
+void handle_open_account_msg(std::uint32_t session_idx, Message& msg);
+void handle_login_msg(std::uint32_t session_idx, Message& msg);
+void handle_logout_msg(std::uint32_t session_idx, Message& msg);
+void handle_deposit_cash_msg(std::uint32_t session_idx, Message& msg);
+void handle_deposit_shares_msg(std::uint32_t session_idx, Message& msg);
 
-void handle_buy_msg(std::uint32_t session_idx, Message &msg);
+void handle_buy_msg(std::uint32_t session_idx, Message& msg);
 std::uint32_t get_best_ask();
 void set_bids_bit(std::uint32_t price);
 void clear_asks_bit(std::uint32_t price);
 
-void handle_sell_msg(std::uint32_t session_idx, Message &msg);
+void handle_sell_msg(std::uint32_t session_idx, Message& msg);
 std::uint32_t get_best_bid();
 void set_asks_bit(std::uint32_t price);
 void clear_bids_bit(std::uint32_t price);
 
-void handle_cancel_buy_msg(std::uint32_t session_idx, Message &msg);
-void handle_cancel_sell_msg(std::uint32_t session_idx, Message &msg);
+void handle_cancel_buy_msg(std::uint32_t session_idx, Message& msg);
+void handle_cancel_sell_msg(std::uint32_t session_idx, Message& msg);
 
 constexpr std::array handlers = {
-    handle_open_account_msg, handle_login_msg, handle_logout_msg, handle_close_session_msg, 
+    handle_open_account_msg, handle_login_msg, handle_logout_msg,
     handle_deposit_cash_msg, handle_deposit_shares_msg, 
     handle_buy_msg, handle_sell_msg, handle_cancel_buy_msg, handle_cancel_sell_msg
 };
 
-void accept_clients_loop() {
+void accept_client_loop() {
     acceptor.async_accept(
-        [](boost::system::error_code ec, TCPSocket sock) {
+        [](boost::system::error_code ec, tcp::socket sock) {
             if (ec) {
-                if (ec != boost::asio::error::operation_aborted && acceptor.is_open())
-                    accept_clients_loop();
+                if (ec != asio::error::operation_aborted && acceptor.is_open())
+                    accept_client_loop();
                 return;
             }
             if (free_session_slots.empty()) {
-                std::cout << "server at max session capacity";
-            } else {
-                std::uint32_t session_idx = free_session_slots.back();
-                free_session_slots.pop_back();
-                open_session(session_idx, std::move(sock));
+                std::cout << "server at max session capacity\n";
+                accept_client_loop();
+                return;
             }
-            accept_clients_loop();
+            std::uint32_t session_idx = free_session_slots.back();
+            free_session_slots.pop_back();
+            ClientSession& s = sessions[session_idx];
+            s.sock = std::move(sock);
+            s.active = true;
+            read_msg_loop(session_idx);
+            accept_client_loop();
         });
 }
 
-void open_session(std::uint32_t session_idx, TCPSocket sock) {
-    ClientSession &s = sessions[session_idx];
-    s.sock = std::move(sock);
-    s.active = true;
-    read_msg_loop(session_idx);
-}
-
 void read_msg_loop(std::uint32_t session_idx) {
-    ClientSession &s = sessions[session_idx];
+    ClientSession& s = sessions[session_idx];
     ++s.pending;
-    boost::asio::async_read(s.sock, boost::asio::buffer(s.read_buffer),
+    asio::async_read(s.sock, asio::buffer(s.read_buffer),
         [session_idx](boost::system::error_code ec, std::uint32_t) {
             ClientSession& s = sessions[session_idx];
             --s.pending;
             if (!s.active) {
-                if (s.pending == 0) release_session(session_idx);
+                if (s.pending == 0)
+                    release_session(session_idx);
                 return;
             }
             if (ec) { 
@@ -262,7 +238,7 @@ void read_msg_loop(std::uint32_t session_idx) {
 }
 
 void write_msg(std::uint32_t session_idx, const Message& msg) {
-    ClientSession &s = sessions[session_idx];
+    ClientSession& s = sessions[session_idx];
     if (!s.active) 
         return;
     if (s.write_buffers.size() == MAX_WRITE_BUFFERS) {
@@ -275,14 +251,15 @@ void write_msg(std::uint32_t session_idx, const Message& msg) {
 }
 
 void write_msg_loop(std::uint32_t session_idx) {
-    ClientSession &s = sessions[session_idx];
+    ClientSession& s = sessions[session_idx];
     ++s.pending;
-    boost::asio::async_write(s.sock, boost::asio::buffer(s.write_buffers.front()),
+    asio::async_write(s.sock, asio::buffer(s.write_buffers.front()),
         [session_idx](boost::system::error_code ec, std::uint32_t) {
             ClientSession& s = sessions[session_idx];
             --s.pending;
             if (!s.active) {
-                if (s.pending == 0) release_session(session_idx);
+                if (s.pending == 0)
+                    release_session(session_idx);
                 return;
             }
             if (ec) { 
@@ -305,14 +282,14 @@ void close_session(std::uint32_t session_idx) {
         s.account_idx = NULL_IDX;
     }
     boost::system::error_code ignored;
-    s.sock.shutdown(TCPSocket::shutdown_both, ignored);
+    s.sock.shutdown(tcp::socket::shutdown_both, ignored);
     s.sock.close(ignored);
     if (s.pending == 0) 
         release_session(session_idx);
 }
 
 void release_session(std::uint32_t session_idx) {
-    sessions[session_idx].write_buffers = std::queue<Message>();
+    sessions[session_idx].write_buffers = std::queue<Message>(); // potential latency bottleneck, not tested yet
     free_session_slots.push_back(session_idx);
 }
 
@@ -326,11 +303,11 @@ void announce_msg(const Message& msg) {
 }
 
 void announce_msg_loop() {
-    announce_socket.async_send_to(
-        boost::asio::buffer(announce_buffers.front()), announce_destination,
+    announce_sock.async_send_to(
+        asio::buffer(announce_buffers.front()), announce_destination,
         [](boost::system::error_code ec, std::size_t) {
             if (ec)
-                std::cout << "announcement failed: " << ec.message();
+                std::cout << "announcement failed: " << ec.message() << "\n";
             announce_buffers.pop_front();
             if (!announce_buffers.empty())
                 announce_msg_loop();
@@ -348,11 +325,11 @@ void handle_msg(std::uint32_t session_idx, Message& msg) {
 
 void handle_open_account_msg(std::uint32_t session_idx, Message& msg) {
     if (accounts_size == MAX_ACCOUNTS) {
-        std::cout << "server at max account capacity";
+        std::cout << "server at max account capacity\n";
         write_msg(session_idx, SERVER_ERROR);
         return;
     }
-    Account &a = accounts[accounts_size];
+    Account& a = accounts[accounts_size];
     std::memcpy(&(a.user_id), msg.data() + 8, 8);
     if (!user_id_to_account_idx.try_emplace(a.user_id, accounts_size).second) {
         write_msg(session_idx, FAILURE);
@@ -364,7 +341,7 @@ void handle_open_account_msg(std::uint32_t session_idx, Message& msg) {
 }
 
 void handle_login_msg(std::uint32_t session_idx, Message& msg) {
-    ClientSession &s = sessions[session_idx];
+    ClientSession& s = sessions[session_idx];
     if (s.account_idx != NULL_IDX) {
         write_msg(session_idx, FAILURE);
         return;
@@ -389,7 +366,7 @@ void handle_login_msg(std::uint32_t session_idx, Message& msg) {
 }
 
 void handle_logout_msg(std::uint32_t session_idx, Message&) {
-    ClientSession &s = sessions[session_idx];
+    ClientSession& s = sessions[session_idx];
     if (s.account_idx == NULL_IDX) {
         write_msg(session_idx, FAILURE);
         return;
@@ -397,10 +374,6 @@ void handle_logout_msg(std::uint32_t session_idx, Message&) {
     accounts[s.account_idx].session_idx = NULL_IDX;
     s.account_idx = NULL_IDX;
     write_msg(session_idx, SUCCESS);
-}
-
-void handle_close_session_msg(std::uint32_t session_idx, Message&) {
-    close_session(session_idx);
 }
 
 void handle_deposit_cash_msg(std::uint32_t session_idx, Message& msg) {
@@ -439,13 +412,13 @@ void handle_buy_msg(std::uint32_t session_idx, Message& msg) {
     // initial checks + data copying
     // if no slots are free, reject the order even if it doesn't end up on the orderbook
     if (free_buy_order_slots.empty()) {
-        std::cout << "server at max buy order capacity";
+        std::cout << "server at max buy order capacity\n";
         msg[0] = SERVER_ERROR_CODE;
         write_msg(session_idx, msg);
         return;
     }
 
-    ClientSession &s = sessions[session_idx];
+    ClientSession& s = sessions[session_idx];
 
     if (s.account_idx == NULL_IDX) {
         msg[0] = FAILURE_CODE;
@@ -454,7 +427,7 @@ void handle_buy_msg(std::uint32_t session_idx, Message& msg) {
     }
 
     std::uint32_t order_idx = free_buy_order_slots.back();
-    OrderNode &o = buy_orders[order_idx];
+    OrderNode& o = buy_orders[order_idx];
 
     std::memcpy(&o.price, msg.data() + 8, 4);
     if (o.price == 0 || o.price >= MAX_BUY_PRICE_LEVELS) {
@@ -470,7 +443,7 @@ void handle_buy_msg(std::uint32_t session_idx, Message& msg) {
         return;
     }    
 
-    Account &buyer = accounts[s.account_idx];
+    Account& buyer = accounts[s.account_idx];
     std::uint64_t cost = static_cast<std::uint64_t>(o.price) * o.quantity;
     if (buyer.balance < cost) {
         msg[0] = FAILURE_CODE;
@@ -497,9 +470,9 @@ void handle_buy_msg(std::uint32_t session_idx, Message& msg) {
         if (best_ask > o.price)
             break;
 
-        OrderLinkedList &rest_o_ll = sell_price_level_to_order_ll[best_ask];
-        OrderNode &rest_o = sell_orders[rest_o_ll.head_idx];
-        Account &seller = accounts[rest_o.account_idx];
+        OrderLinkedList& rest_o_ll = sell_price_level_to_order_ll[best_ask];
+        OrderNode& rest_o = sell_orders[rest_o_ll.head_idx];
+        Account& seller = accounts[rest_o.account_idx];
 
         // self trade prevention policy: reject the remaining quantity
         if (o.account_idx == rest_o.account_idx) {
@@ -531,8 +504,8 @@ void handle_buy_msg(std::uint32_t session_idx, Message& msg) {
         }
 
         // announce trade
-        std::memcpy(TRADE_TEMPLATE.data() + 4, &trade_msg_id, 4);
-        ++trade_msg_id;
+        std::memcpy(TRADE_TEMPLATE.data() + 4, &trade_seq, 4);
+        ++trade_seq;
         std::memcpy(TRADE_TEMPLATE.data() + 8, &best_ask, 4);
         std::memcpy(TRADE_TEMPLATE.data() + 12, &fill_quantity, 4);
         announce_msg(TRADE_TEMPLATE);
@@ -557,7 +530,7 @@ void handle_buy_msg(std::uint32_t session_idx, Message& msg) {
     // store
     free_buy_order_slots.pop_back();
     buy_order_id_to_idx.insert({order_id, order_idx});
-    OrderLinkedList &order_ll = buy_price_level_to_order_ll[o.price];
+    OrderLinkedList& order_ll = buy_price_level_to_order_ll[o.price];
     if (order_ll.head_idx == NULL_IDX) {
         order_ll.head_idx = order_idx;
         order_ll.tail_idx = order_idx;
@@ -615,13 +588,13 @@ void handle_sell_msg(std::uint32_t session_idx, Message& msg) {
     // initial checks + data copying
     // if no slots are free, reject the order even if it doesn't end up on the orderbook
     if (free_sell_order_slots.empty()) {
-        std::cout << "server at max sell order capacity";
+        std::cout << "server at max sell order capacity\n";
         msg[0] = SERVER_ERROR_CODE;
         write_msg(session_idx, msg);
         return;
     }
 
-    ClientSession &s = sessions[session_idx];
+    ClientSession& s = sessions[session_idx];
 
     if (s.account_idx == NULL_IDX) {
         msg[0] = FAILURE_CODE;
@@ -630,7 +603,7 @@ void handle_sell_msg(std::uint32_t session_idx, Message& msg) {
     }
 
     std::uint32_t order_idx = free_sell_order_slots.back();
-    OrderNode &o = sell_orders[order_idx];
+    OrderNode& o = sell_orders[order_idx];
 
     std::memcpy(&o.price, msg.data() + 8, 4);
     if (o.price == 0 || o.price >= MAX_SELL_PRICE_LEVELS) {
@@ -646,7 +619,7 @@ void handle_sell_msg(std::uint32_t session_idx, Message& msg) {
         return;
     }
 
-    Account &seller = accounts[s.account_idx];
+    Account& seller = accounts[s.account_idx];
     if (seller.shares < o.quantity) {
         msg[0] = FAILURE_CODE;
         write_msg(session_idx, msg);
@@ -672,9 +645,9 @@ void handle_sell_msg(std::uint32_t session_idx, Message& msg) {
         if (best_bid < o.price)
             break;
 
-        OrderLinkedList &rest_o_ll = buy_price_level_to_order_ll[best_bid];
-        OrderNode &rest_o = buy_orders[rest_o_ll.head_idx];
-        Account &buyer = accounts[rest_o.account_idx];
+        OrderLinkedList& rest_o_ll = buy_price_level_to_order_ll[best_bid];
+        OrderNode& rest_o = buy_orders[rest_o_ll.head_idx];
+        Account& buyer = accounts[rest_o.account_idx];
         
         // self trade prevention policy: reject the remaining quantity
         if (o.account_idx == rest_o.account_idx) {
@@ -705,8 +678,8 @@ void handle_sell_msg(std::uint32_t session_idx, Message& msg) {
         }
 
         // announce trade
-        std::memcpy(TRADE_TEMPLATE.data() + 4, &trade_msg_id, 4);
-        ++trade_msg_id;
+        std::memcpy(TRADE_TEMPLATE.data() + 4, &trade_seq, 4);
+        ++trade_seq;
         std::memcpy(TRADE_TEMPLATE.data() + 8, &best_bid, 4);
         std::memcpy(TRADE_TEMPLATE.data() + 12, &fill_quantity, 4);
         announce_msg(TRADE_TEMPLATE);
@@ -731,7 +704,7 @@ void handle_sell_msg(std::uint32_t session_idx, Message& msg) {
     // store
     free_sell_order_slots.pop_back();
     sell_order_id_to_idx.insert({order_id, order_idx});
-    OrderLinkedList &order_ll = sell_price_level_to_order_ll[o.price];
+    OrderLinkedList& order_ll = sell_price_level_to_order_ll[o.price];
     if (order_ll.head_idx == NULL_IDX) {
         order_ll.head_idx = order_idx;
         order_ll.tail_idx = order_idx;
@@ -786,7 +759,7 @@ void clear_bids_bit(std::uint32_t price) {
 }
 
 void handle_cancel_buy_msg(std::uint32_t session_idx, Message& msg) {
-    ClientSession &s = sessions[session_idx];
+    ClientSession& s = sessions[session_idx];
     if (s.account_idx == NULL_IDX) {
         msg[0] = CANCEL_BUY_FAILURE_CODE;
         write_msg(session_idx, msg);
@@ -804,8 +777,8 @@ void handle_cancel_buy_msg(std::uint32_t session_idx, Message& msg) {
     }
 
     std::uint32_t order_idx = entry->second;
-    OrderNode &o = buy_orders[order_idx];
-    OrderLinkedList &order_ll = buy_price_level_to_order_ll[o.price];
+    OrderNode& o = buy_orders[order_idx];
+    OrderLinkedList& order_ll = buy_price_level_to_order_ll[o.price];
 
     if (order_idx == order_ll.head_idx && order_idx == order_ll.tail_idx) {
         order_ll.head_idx = NULL_IDX;
@@ -829,7 +802,7 @@ void handle_cancel_buy_msg(std::uint32_t session_idx, Message& msg) {
 }
 
 void handle_cancel_sell_msg(std::uint32_t session_idx, Message& msg) {
-    ClientSession &s = sessions[session_idx];
+    ClientSession& s = sessions[session_idx];
     if (s.account_idx == NULL_IDX) {
         msg[0] = CANCEL_SELL_FAILURE_CODE;
         write_msg(session_idx, msg);
@@ -847,8 +820,8 @@ void handle_cancel_sell_msg(std::uint32_t session_idx, Message& msg) {
     }
 
     std::uint32_t order_idx = entry->second;
-    OrderNode &o = sell_orders[order_idx];
-    OrderLinkedList &order_ll = sell_price_level_to_order_ll[o.price];
+    OrderNode& o = sell_orders[order_idx];
+    OrderLinkedList& order_ll = sell_price_level_to_order_ll[o.price];
 
     if (order_idx == order_ll.head_idx && order_idx == order_ll.tail_idx) {
         order_ll.head_idx = NULL_IDX;
@@ -872,10 +845,10 @@ void handle_cancel_sell_msg(std::uint32_t session_idx, Message& msg) {
 }
 
 int main() {
-    announce_socket.set_option(boost::asio::ip::multicast::outbound_interface(
-        boost::asio::ip::make_address_v4(ANNOUNCE_INTERFACE)));
-    announce_socket.set_option(boost::asio::ip::multicast::enable_loopback(true));
-    announce_socket.set_option(boost::asio::ip::multicast::hops(1));
+    announce_sock.set_option(asio::ip::multicast::outbound_interface(
+        asio::ip::make_address_v4(ANNOUNCE_INTERFACE)));
+    announce_sock.set_option(asio::ip::multicast::enable_loopback(true));
+    announce_sock.set_option(asio::ip::multicast::hops(1));
 
     free_session_slots.reserve(MAX_SESSIONS);
     for (std::uint32_t i = 0; i < MAX_SESSIONS; ++i)
@@ -889,7 +862,7 @@ int main() {
     for (std::uint32_t i = 0; i < MAX_SELL_ORDERS; ++i)
         free_sell_order_slots.push_back(i);
 
-    accept_clients_loop();
+    accept_client_loop();
     io.run();
     return 0;
 }

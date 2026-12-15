@@ -11,14 +11,14 @@
 #include <string>
 #include <vector>
 
-constexpr std::uint8_t BUY_COMMAND = 6;
-constexpr std::uint8_t SELL_COMMAND = 7;
-constexpr std::uint8_t CANCEL_BUY_COMMAND = 8;
-constexpr std::uint8_t CANCEL_SELL_COMMAND = 9;
+constexpr std::uint8_t BUY_COMMAND = 5;
+constexpr std::uint8_t SELL_COMMAND = 6;
+constexpr std::uint8_t CANCEL_BUY_COMMAND = 7;
+constexpr std::uint8_t CANCEL_SELL_COMMAND = 8;
 
 // These are the CLIENT ends of the connections. sessions[] in server.cpp holds
 // the SERVER ends. unique_ptr lets a test create/close just the clients it needs.
-std::array<std::unique_ptr<TCPSocket>, MAX_SESSIONS> test_client_sockets;
+std::array<std::unique_ptr<tcp::socket>, MAX_SESSIONS> test_client_sockets;
 
 void check(bool condition, const std::string& failure_message) {
     if (!condition) {
@@ -88,7 +88,7 @@ void connect_logged_in_client(std::uint32_t session_idx, std::uint32_t account_i
     boost::asio::ip::tcp::acceptor test_listener(io,
         boost::asio::ip::tcp::endpoint(boost::asio::ip::make_address("127.0.0.1"), 0));
 
-    test_client_sockets[session_idx] = std::make_unique<TCPSocket>(io);
+    test_client_sockets[session_idx] = std::make_unique<tcp::socket>(io);
     test_client_sockets[session_idx]->connect(test_listener.local_endpoint());
     test_listener.accept(sessions[session_idx].sock);
 

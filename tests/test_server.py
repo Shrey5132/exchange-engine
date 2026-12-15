@@ -795,19 +795,17 @@ def test_offline_sell_can_fill_and_be_cancelled_after_reconnect():
         )
 
 
-def test_explicit_close_command_releases_the_account():
+def test_tcp_shutdown_releases_the_account():
     with network.running_server("explicit_close"):
         # Setup.
         original_client = network.connect_client()
         network.register_and_login(original_client, user_id=301)
 
         # Operation.
-        network.send_message(
-            original_client, network.make_order_message(network.CLOSE_SESSION_COMMAND)
-        )
+        original_client.shutdown(socket.SHUT_WR)
 
-        # Checks: close has no success reply; recv returns EOF instead.
-        assert original_client.recv(1) == b"", "Close command should close the connection"
+        # Checks: TCP shutdown has no success reply; recv returns EOF instead.
+        assert original_client.recv(1) == b"", "TCP shutdown should close the connection"
         replacement_client = network.connect_client()
         network.login_after_disconnect(replacement_client, user_id=301)
 
@@ -857,7 +855,7 @@ def test_repeated_disconnects_with_deposit_replies_pending_do_not_leak_sessions(
         network.login_after_disconnect(final_client, user_id=301)
 
 
-def test_repeated_explicit_closes_do_not_leak_sessions():
+def test_repeated_tcp_shutdowns_do_not_leak_sessions():
     with network.running_server("repeated_explicit_closes"):
         # Setup.
         first_client = network.connect_client()
@@ -866,12 +864,12 @@ def test_repeated_explicit_closes_do_not_leak_sessions():
         network.check_reply(first_client, network.make_order_message(network.SUCCESS_CODE))
         network.disconnect_client(first_client)
 
-        # Operation and checks: verify EOF for every explicit close.
+        # Operation and checks: verify EOF for every TCP shutdown.
         for connection_number in range(300):
             client = network.connect_client()
             network.login_after_disconnect(client, user_id=301)
-            network.send_message(client, network.make_order_message(network.CLOSE_SESSION_COMMAND))
-            assert client.recv(1) == b"", "Explicit close should produce EOF"
+            client.shutdown(socket.SHUT_WR)
+            assert client.recv(1) == b"", "TCP shutdown should produce EOF"
             network.disconnect_client(client)
 
         # Checks: all three disconnect tests total 1,100 connection cycles.
@@ -1666,10 +1664,10 @@ if __name__ == "__main__":
                 test_cancel_sell_cannot_cancel_another_account,
                 test_duplicate_sell_request_id_does_not_replace_the_original_order,
                 test_offline_sell_can_fill_and_be_cancelled_after_reconnect,
-                test_explicit_close_command_releases_the_account,
+                test_tcp_shutdown_releases_the_account,
                 test_repeated_partial_message_disconnects_do_not_leak_sessions,
                 test_repeated_disconnects_with_deposit_replies_pending_do_not_leak_sessions,
-                test_repeated_explicit_closes_do_not_leak_sessions,
+                test_repeated_tcp_shutdowns_do_not_leak_sessions,
                 test_32_clients_can_submit_orders_concurrently,
                 test_large_sweep_settles_even_when_the_buyer_is_disconnected,
                 test_random_orders_match_an_independent_account_and_order_book_model,
