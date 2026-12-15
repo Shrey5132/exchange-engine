@@ -50,7 +50,7 @@ Edit the handler bodies to update application state, print messages, or trigger 
 
 ## Public trade reception
 
-`open_market()` opens a UDP socket, enables address reuse, binds `ANNOUNCE_PORT`, and joins `ANNOUNCE_IP_ADDRESS` on `ANNOUNCE_INTERFACE`. These constants default to the existing local multicast feed. `read_market_msg_loop()` receives directly into the 16-byte `market_read_buffer` and passes successful receives to `handle_market_msg`, which decodes sequence, price and quantity and calls `handle_trade`. It assumes trusted participants sending valid 16-byte datagrams, so it does not validate their size. Receive errors close the market socket. Sequence-gap handling is left to `handle_trade`.
+`open_market()` opens a UDP socket, enables address reuse, binds `ANNOUNCE_PORT`, and joins `ANNOUNCE_IP_ADDRESS` on `ANNOUNCE_INTERFACE`. These constants default to the existing local multicast feed. `read_market_msg_loop()` receives directly into the 16-byte `market_read_buffer` and passes successful receives to `handle_market_msg`, which decodes sequence, price and quantity and calls `handle_trade`. It assumes trusted participants sending valid 16-byte datagrams, so it does not validate their size. The multicast feed does not authenticate senders; the network is assumed to prevent malicious participants from injecting forged announcements. Receive errors close the market socket. Sequence-gap handling is left to `handle_trade`.
 
 The market socket uses its own `market_io` context. For separate TCP and market threads, queue both opens before starting their loops:
 

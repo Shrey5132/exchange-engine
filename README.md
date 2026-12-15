@@ -85,6 +85,8 @@ Run `python project.py build`, then start `build/trade_receiver` in two separate
 
 The default interface is `127.0.0.1` for same-machine testing, with multicast loopback enabled. For a multicast-capable LAN, change `ANNOUNCE_INTERFACE` in `server.cpp` to the server's LAN IPv4 address and rebuild. On each receiving machine, run `trade_receiver LOCAL_INTERFACE_IPV4` with that machine's own LAN address. The sender's multicast TTL is 1, limiting traffic to the local network; router, firewall, VPN and Wi-Fi settings can still prevent delivery. TCP order entry remains bound to `IP_ADDRESS` independently.
 
+The feed assumes a trusted network with no malicious participants injecting forged datagrams. Market-data packets are not authenticated: receiving a packet at the multicast group address does not prove it came from the exchange. TCP account authentication does not protect the multicast feed.
+
 This feed supports native multicast only. It includes no internet tunnels, relays, retransmission or historical replay. The receiver reports sequence discontinuities; these can indicate loss, reordering, duplication or a server restart. Like the existing Python tests, the example assumes its host has the same byte order as the server.
 
 ## Wire protocol
