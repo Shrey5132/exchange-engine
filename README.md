@@ -1,8 +1,8 @@
 # Exchange Engine
 
-## What it is
-
 A single-instrument limit order matching server written in C++20. Clients connect over TCP, authenticate, deposit simulated cash or shares, place buy/sell orders, and cancel resting orders.
+
+[Setup](#setup) · [Commands](#commands) · [Terminal](#terminal) · [Architecture](#architecture) · [Client API](#client-api) · [Wire protocol](#wire-protocol) · [Benchmarks](#benchmarks) · [Known issues and limits](#known-issues-and-limits)
 
 ## Motivation
 
@@ -20,74 +20,148 @@ For this version, I also want performance work to be systematic: establish repro
 
 ## Features
 
-- Price/time priority with FIFO orders at each price level.
-- Full and partial fills at the resting order's price.
-- Cash/share reservation, settlement, cancellation refunds, and buy-side price improvement refunds.
-- Self-trade prevention: reject the incoming remainder when it reaches the account's own order; earlier fills stand.
-- Account registration/login and one active session per account.
-- Orders remain in the book after logout or disconnect.
-- Multiple clients, fixed 16-byte messages, asynchronous reads/writes, and bounded outgoing queues.
-- Preallocated order-node pools, linked lists per price, and three-level bitmaps for finding the best bid/ask.
-- UDP multicast trade announcements for independent bots and market-data listeners.
-- Procedural client functions and a terminal for orders, cancellations and multicast trade reception; application state handling remains customizable.
+- Price/time priority, with FIFO orders at each price.
+- Full and partial fills at the resting order's price, with cash/share reservation and refunds.
+- Self-trade prevention: reject the incoming remainder; earlier fills stand.
+- Explicit request IDs and cancellation scoped to account and side.
+- Asynchronous TCP replies and a UDP multicast trade feed.
+- A terminal client, header-only client transport, functional tests and latency benchmarks.
 
-## Setup and run
+## Setup
 
-1. Install **Python 3.9+** if not already installed. If your system calls Python `python3` or `py`, use that instead of `python` in all the following terminal commands.
-2. Clone this repository locally.
-3. In the `exchange-engine` directory, run:
+Install the following prerequisites before running `setup`:
 
-```sh
-python project.py setup # install required software if not present + set up environment + build server
-python project.py setup --sanitize # additionally required if working with sanitized builds
+| Requirement | Version / components |
+| --- | --- |
+| Python | 3.9+; standard library only, no pip packages or virtual environment |
+| C++ compiler | C++20 support: Apple Clang, GCC/Clang, or Visual Studio 2022 C++ tools and Windows SDK |
+| CMake | 3.21+; includes CTest |
+| Build tool | Make/Ninja on Unix, or MSBuild with Visual Studio |
+| Boost | 1.74+ headers, including Asio and CircularBuffer, with its CMake package files |
+| Git | For checkout and benchmark revision metadata |
+
+On macOS, install Apple's Command Line Tools and use `brew install cmake boost` if using Homebrew. On Ubuntu/Debian, install `build-essential cmake libboost-dev python3 git`. Keep the tools on your `PATH`. For a nonstandard Boost installation, set `CMAKE_PREFIX_PATH` to its installation prefix before setup.
+
+On Windows, install Visual Studio's **Desktop development with C++**, Python and CMake. One way to supply Boost is an existing vcpkg installation:
+
+```powershell
+vcpkg install boost-asio:x64-windows boost-circular-buffer:x64-windows
+$env:CMAKE_TOOLCHAIN_FILE = 'C:/path/to/vcpkg/scripts/buildsystems/vcpkg.cmake'
+python project.py setup
 ```
 
-4. Build, run and/or test.
+Use `python` or `py` instead of `python3` on systems that use those names. From the repository root:
 
 ```sh
-python project.py build # build server
-python project.py run # build + start server
-
-python project.py test # build and run all tests in all test suites
-python project.py test --list # list all test suites and scenarios
-python project.py test test_suite_name # build and run all tests in a test suite
-python project.py test test_suite_name --list # list all scenarios in a test suite
-python project.py test test_suite_name --case scenario_name # build and run a scenario in a test suite
+python3 project.py setup
+python3 project.py test
+python3 project.py run
+# In a second terminal:
+python3 project.py terminal
 ```
 
-Add `--sanitize` to the end of any command to instead make it work with a sanitized build. The builds are stored separately so commands for sanitized and unsanitized builds do not interfere.
+`setup` configures CMake and builds the server, terminal, tests and benchmarks in **Release mode under `build/`**. It uses the installed dependencies without installing software or changing system settings.
 
-The server listens on `127.0.0.1:9000`. Stop it with Ctrl+C before setup, rebuilding, or running tests. State is held in memory and lost when the server exits.
+The server listens on `127.0.0.1:9000`. Ctrl+C stops it; all state is lost. Stop it before setup, building all targets, tests or benchmarks. The terminal builds only its own target and can start while the server runs. Use one test/benchmark process at a time because they share the server's fixed port.
 
-Normal builds use Release optimisations. Sanitizer builds use Debug settings with AddressSanitizer on Windows/MSVC, and AddressSanitizer plus UndefinedBehaviorSanitizer on macOS/Linux. Use normal builds for latency measurements.
+Generated binaries, test logs and local benchmark results are stored under `build/`, which is ignored by Git.
 
-## Trading client
+## Commands
 
-The client follows the server's procedural style. Command functions dispatch to separate TCP and market-data contexts. Applications supply event handlers to consume decoded replies and trades. See [client transport and API](client/README.md).
+Every command accepts `-h` / `--help`. Square brackets denote optional arguments.
 
-Run `python project.py terminal` in another shell while the server is running. Use `help` for commands; buy/sell orders take an explicit request ID, for example `buy 101 10000 5`. The bot example and client test suites use the same header-only API.
+| Command after `python3 project.py` | Behavior |
+| --- | --- |
+| `setup` | Configure and build all targets using installed prerequisites; safe to repeat |
+| `build` | Rebuild all targets |
+| `run` | Build and start the server |
+| `terminal [HOST [PORT]]` | Build and start the terminal; numeric IP, defaults `127.0.0.1 9000` |
+| `test [SUITE [CASE]]` | Build and run all tests, one suite, or one case |
+| `test [SUITE] --list` | List cases without compiling or starting sockets |
+| `bench [handler\|roundtrip] [CASE]` | Build and measure all workloads or one named workload; default `handler` |
+| `bench [handler\|roundtrip] --list` | Build and list workloads |
+| `bench [handler\|roundtrip] [CASE] --verify` | Build and check workloads without publishing timings |
+
+Test suites: `matching`, `cancel_replies`, `announce`, `end_to_end`, `accept_reset`, `client`, `client_core`. Case names come from `--list`; their `test_` prefix is optional. Running `test` without a suite also verifies both benchmark harnesses through CTest.
+
+```sh
+python3 project.py test matching execution_cash_is_calculated_using_64_bits
+python3 project.py test client_core --list
+python3 project.py bench roundtrip buy_match_1000
+```
+
+Benchmark options are `--samples N` (default 100), `--warmup N` (10), and `--repetitions N` (3). Samples and repetitions must be positive; warmup may be zero. `--list` and `--verify` are mutually exclusive. Counts apply per workload per repetition. Larger sweeps make high sample counts expensive.
+
+The launcher defaults to two compiler processes. Set `CMAKE_BUILD_PARALLEL_LEVEL` to change build parallelism. It resolves paths relative to this checkout, regardless of the shell's current directory. To use CMake directly:
+
+```sh
+cmake -S . -B build
+cmake --build build --config Release --parallel 2
+ctest --test-dir build -C Release --output-on-failure
+```
+
+CI builds and runs the full test suite on Linux, macOS and Windows, including a repeated setup check. Tests cover matching/accounting, cancellation, multicast, fragmented frames, session reuse, queue overflow and real terminal behavior. A randomized socket test compares 2,500 commands against an independent sorted-book model. Disconnect regressions each exceed the 1,000-session capacity. Launcher checks for test selection, process startup and error handling can also be run with `python3 tests/check_project_workflow.py` after setup. CI does not enforce latency thresholds.
+
+## Terminal
+
+Run `python3 project.py terminal` while the server is running. Commands are:
+
+```text
+register USER_ID PASSWORD
+login USER_ID PASSWORD
+logout
+deposit cash CENTS
+deposit shares QUANTITY
+buy REQUEST_ID PRICE_CENTS QUANTITY
+sell REQUEST_ID PRICE_CENTS QUANTITY
+cancel buy REQUEST_ID
+cancel sell REQUEST_ID
+trades
+trades off
+help
+disconnect
+quit
+```
+
+For example: `register 42 123`, `login 42 123`, `deposit cash 100000`, `buy 101 10000 5`, `cancel buy 101`. Prices and cash are integer cents. Numeric input accepts decimal or `0x` hexadecimal; passwords are limited to 56 bits and visible in terminal input. Registration does not log in automatically.
+
+Replies arrive asynchronously, including fills while stdin is idle. `Queued` means submitted locally, not accepted by the server. `Trades on` confirms the local subscription is active. Public trades need no login. The terminal prints sequence values but does not implement gap recovery. EOF, `disconnect` and `quit` close immediately; they do not wait for queued requests to be confirmed. Restart the terminal to reconnect. The TCP address can be overridden; the multicast group/interface remain the constants in `client.hpp`.
 
 ## Architecture
 
-A single thread runs the Boost.Asio event loop. Reads complete once a full 16-byte message is available. Its handler validates the request, updates the book/accounts synchronously, and queues replies. Outgoing messages are copied into a per-session queue and written one at a time asynchronously.
+One thread runs the server's Boost.Asio event loop. A composed TCP read waits for exactly 16 bytes, then calls the handler synchronously. Validation, matching and settlement finish before the loop runs more callbacks. There is no separate engine thread or request queue.
 
-Matching and socket callbacks therefore share a thread; there is no engine task queue or worker thread. A large matching operation delays other callbacks. Session storage is permanent, and session slots are reused only after outstanding callbacks finish.
+Each price has a FIFO doubly linked list of indices into preallocated order arrays. Three bitmap levels locate the best occupied price. Side-specific hash maps find orders by `(account index, request ID)`. An incoming order uses local variables; it allocates a pool node only for a remainder that must rest. A full pool permits immediate fills and rejects/refunds only an unstorable remainder.
 
-The best-price bitmap selects a nonempty price level. Orders at that level form a doubly linked FIFO list. `head_idx` and `tail_idx` define the list boundaries; pointers beyond either boundary may be stale. Active orders are indexed by side and `(account index, client request ID)` for cancellation.
+`head_idx` and `tail_idx` delimit each list. Links outside those boundaries may be stale and are never followed; this is intentional. TCP session storage also stays allocated, and slots become reusable only after all pending callbacks finish. Each session owns queued reply copies, with one asynchronous write in flight. Matching continues if output overflow disconnects a participant.
 
-Trade announcements use UDP multicast group `239.255.0.1` on port `9001`. Each 16-byte event carries a 32-bit sequence at bytes 4–7, execution price at bytes 8–11, and executed quantity at bytes 12–15, using the same native byte order as TCP. Receivers ignore bytes 0–3. The server reuses a private fill message, so byte 0 can contain either fill code; it does not identify the trade direction. The sequence starts at zero on server startup and wraps after 32 bits. Both matching directions generate one event per match, including matches involving an offline resting-order owner.
+Orders survive logout/disconnection. One session may log into each account at a time. Offline private notifications are skipped without replay. The public feed uses `239.255.0.1:9001`, loopback interface `127.0.0.1`, multicast loopback enabled and TTL 1. Every match generates one announcement; a full 1,000-message announcement queue drops new messages while the sequence still advances. There is no relay, retransmission or historical feed.
 
-The sender retains at most 1,000 announcements, including the one in flight. When full, it drops newly arriving events; the sequence still advances for dropped events, allowing receivers to detect gaps when a later event arrives. Send errors are logged and not retried; successful local sends do not confirm delivery to receivers. Listeners independently join the multicast group; TCP login does not subscribe a client to market data.
+## Client API
 
-## Receiving trade announcements
+`client/client.hpp` is a header-only transport with one global TCP session, one market socket, request helpers and a reply-handler array. The `exchange_client` CMake interface target supplies its include path and build settings.
 
-Run `python project.py build`, then start `build/trade_receiver` in two separate terminals (`build/Release/trade_receiver.exe` on Windows). Run the server in another terminal. Both receivers subscribe to the same trades when orders match; UDP delivery is best-effort. Stop receivers with Ctrl+C. The example only listens; it does not submit orders.
+Define the declared `handle_*_msg(Message&)` functions in your application. The array selects a handler using reply codes 0–38 and passes it the original 16-byte frame. Define unused handlers with empty bodies. `handle_market_msg(Message&)` receives a public trade. See `client/terminal.cpp` for a complete application. Decode fields with `memcpy` to avoid alignment and aliasing assumptions:
 
-The default interface is `127.0.0.1` for same-machine testing, with multicast loopback enabled. For a multicast-capable LAN, change `ANNOUNCE_INTERFACE` in `server.cpp` to the server's LAN IPv4 address and rebuild. On each receiving machine, run `trade_receiver LOCAL_INTERFACE_IPV4` with that machine's own LAN address. The sender's multicast TTL is 1, limiting traffic to the local network; router, firewall, VPN and Wi-Fi settings can still prevent delivery. TCP order entry remains bound to `IP_ADDRESS` independently.
+```cpp
+void handle_buy_filled_msg(Message& msg) {
+    std::uint32_t request_id, price, quantity;
+    std::memcpy(&request_id, msg.data() + 4, 4);
+    std::memcpy(&price, msg.data() + 8, 4);
+    std::memcpy(&quantity, msg.data() + 12, 4);
+    // Update the application here.
+}
+```
 
-The feed assumes a trusted network with no malicious participants injecting forged datagrams. Market-data packets are not authenticated: receiving a packet at the multicast group address does not prove it came from the exchange. TCP account authentication does not protect the multicast feed.
+Order replies contain the request ID, price and quantity at offsets 4, 8 and 12. Public trades use the same offsets for sequence, price and quantity. Account/deposit fields use a 64-bit value at offset 8; failed cancellations supply only the ID at 4. Handlers receive a borrowed frame valid during the call; copy it if retaining it. Credential replies contain password bytes, so avoid logging the whole frame.
 
-This feed supports native multicast only. It includes no internet tunnels, relays, retransmission or historical replay. The receiver reports sequence discontinuities; these can indicate loss, reordering, duplication or a server restart. Like the existing Python tests, the example assumes its host has the same byte order as the server.
+Request helpers are `open_account(user_id, password)`, `login(user_id, password)`, `logout()`, `deposit_cash(amount)`, `deposit_shares(amount)`, `buy(id, price, quantity)`, `sell(id, price, quantity)`, `cancel_buy(id)` and `cancel_sell(id)`. They initialize unused bytes to zero. Passwords encode the low 56 bits in native byte order. IDs are caller-supplied; the header maintains no strategy state or order history.
+
+The header starts no threads. Run `io.run()` for TCP and `market_io.run()` for market data, **one thread per context**. Public helpers dispatch to their owning context and capture arguments by value: calls already on that thread execute immediately, other calls queue work. Shared application state used by both contexts needs synchronization. Keep work guards if a loop must stay alive while idle, as the terminal does.
+
+`open_session()` performs a synchronous connection on the TCP context and starts asynchronous reads. Set `server_endpoint` before starting the loop to change the destination. `close_session()` cancels TCP operations; `open_market()` and `close_market()` independently manage multicast. Reopening is ignored until old cancellation callbacks drain. After a context's `run()` returns, call `restart()` before running it again. Callbacks and application handlers must not throw out of an unattended worker thread.
+
+Inactive sessions ignore writes; queue overflow and transport errors close the relevant socket. Applications are responsible for detecting connection closure and reconnecting. Reply dispatch assumes the exchange server sends defined reply codes. The market receiver assumes the exchange server is the only publisher to the configured multicast group and always sends valid 16-byte messages. It receives directly into a `Message` buffer and passes it to `handle_market_msg`. Applications handle sequence tracking.
 
 ## Wire protocol
 
@@ -161,36 +235,71 @@ Account, authentication, deposit and invalid-command replies echo the request wi
 
 Order replies retain the request ID at bytes 4–7. Price and quantity, where present, occupy bytes 8–11 and 12–15. Validation failures echo the request fields. Self-trade and capacity rejections report the limit price and rejected remainder, which is refunded; any earlier fills stand. Successful cancellations report the cancelled limit price and remaining quantity. Failed cancellations provide only the original request ID. Bytes 1–3 are unused and must be ignored.
 
-A fill is sent per matched resting order to each connected participant. Fully filled incoming orders finish with their last fill; there is no extra success message. Offline notifications are skipped and are not replayed. Reply codes are grouped by operation: account operations 1–14, buy 15–23, sell 24–32, cancel buy 33–35, and cancel sell 36–38; code 0 reports invalid commands. This numbering replaces the earlier interleaved buy/sell codes; clients must use the updated definitions. Command codes and payload layouts are unchanged.
+A fill is sent per matched resting order to each connected participant. Fully filled incoming orders finish with their last fill; there is no extra success message. Offline notifications are skipped and are not replayed. Reply codes are grouped by operation: account operations 1–14, buy 15–23, sell 24–32, cancel buy 33–35, and cancel sell 36–38; code 0 reports invalid commands.
 
 The packing helpers in `tests/test_network_support.py` define the message layout; `tests/test_server.py` shows example conversations with the server.
 
-Seven suites (`matching`, `cancel_replies`, `announce`, `end_to_end`, `accept_reset`, `client`, and `client_core`) contain 94 scenarios. Announcement checks cover bounded-queue overflow, buffer lifetime, both matching directions, offline resting-order owners, and multiple multicast subscribers. Client checks exercise terminal and bot processes, explicit request IDs, authentication, both cancellation sides, idle fill delivery, multicast reception, dispatch behavior and shutdown. Sequence interpretation and error-reporting policy remain application responsibilities. CI runs the tests and launcher checks in normal and sanitizer builds on Windows, macOS, and Linux.
+Public UDP trades also use 16-byte frames: ignore bytes 0–3, read the 32-bit sequence at 4, price at 8 and quantity at 12. Byte 0 is reused from a private fill and does not reliably indicate the incoming side. Sequence starts at zero, wraps modulo 2³² and resets on server restart. A discontinuity can indicate loss, reordering, duplication or a restart; no recovery is provided.
 
-## Handler latency benchmarks
+## Benchmarks
 
-Run `python project.py benchmark` for the Release-mode handler benchmarks, or
-`python project.py benchmark --verify --sanitize` for untimed workload validation.
-Results include per-run percentiles and machine/build metadata. These measure
-`handle_msg()` including reply/announcement initiation, not client round-trip time
-or asynchronous write completion. See [methodology and workloads](benchmarks/README.md).
-The [initial Apple M4 baseline](benchmarks/results/2026-12-15-apple-m4/README.md)
-includes the full results and per-run variability for the earlier server revision, before these reply-code and order-allocation changes. It is not a measurement of the current server.
-The benchmark's 31 workloads also have a separate untimed CTest verification;
-CI does not enforce machine-dependent latency thresholds.
+There are two complementary measurements of the same server:
 
-## Current limits
+| Mode | Timed interval | Outside the timer |
+| --- | --- | --- |
+| `handler` | Direct `handle_msg()` call, including dispatch, validation, matching, settlement, queueing and first TCP/UDP send initiation | Input reception, socket completions, delivery, setup, output validation and cleanup |
+| `roundtrip` | Client clock immediately before `async_write` until the first/final complete-reply callback | Connection/login, request/read/deadline preparation, seeding, validation and cleanup |
 
-- One instrument; limit orders only; the market-data feed reports trades, with no quotes or order-book updates, persistence, or account/order snapshot endpoint.
-- Prices from 1 to 99,999 cents; positive 32-bit quantities; 64-bit account balances and share holdings.
-- Up to 10,000 accounts, 1,000 sessions, and 100,000 resting orders per side.
-- A full order pool still permits immediate matching. Only an unfilled remainder that needs a node is rejected and refunded; earlier fills stand.
-- Trying to enqueue a reply when 100 messages are already queued causes disconnection. One large sweep can trigger this even for a client that reads promptly, because matching finishes before write callbacks resume. Settlement continues after disconnection.
-- Credentials are numeric values transmitted without encryption and stored directly in memory. Deposits are trusted simulation inputs, with bounded amounts assumed. This is a local simulation, not a production exchange or secure account service.
+The handler harness includes the real server with its `main` renamed and calls it outside `io.run()`. Executor-local behavior may differ from the live network callback. It receives and checks private replies, multicast announcements, settlement, queues and pool restoration after each sample. The roundtrip harness starts a separate real server, bypasses `client.hpp`, reads incoming-order replies one frame at a time, and concurrently reads the resting owner's fill stream. It waits for both streams and request-write completion between samples; it does not measure public UDP delivery. Missing expected replies, invalid fields, disconnections and timeouts fail the run.
+
+The 39 handler workloads cover empty/populated-book placement; full/partial matches; sweeps of 10/50/101/200/500/1,000 orders; head/middle/tail/only-node cancellations; duplicate IDs; insufficient funds/shares; and account operations. The 16 roundtrip workloads cover both sides resting/cancelling and sweeps of 1/50/101/200/500/1,000 orders. Both participants are connected, state is warm and repetitive, and TCP options retain their defaults. These are isolated operations, not throughput or latency under sustained competing load.
+
+```sh
+python3 project.py bench handler --verify
+python3 project.py bench roundtrip --verify
+python3 project.py bench handler buy_match_1 --samples 10000 --warmup 1000
+python3 project.py bench roundtrip buy_match_1000 --samples 100
+```
+
+The launcher waits five seconds after building, then writes `samples-summary.csv`, `metadata.json` and `results.md` to `build/benchmarks/handler/` or `build/benchmarks/roundtrip/`. Each timed run replaces that mode's local results; verification/listing does not. Metadata records source hashes, Git state, compiler flags, machine details and available power snapshots. Interrupted/failed runs are marked accordingly. The CSV contains each run's sample count, minimum, mean, p50/p95/p99 and maximum. Percentiles use nearest rank. Summary values are medians of per-run percentiles, **not pooled percentiles**. Handler clock-pair overhead is reported without subtraction.
+
+Run benchmarks without concurrent builds or tests, keep power and background activity comparable between runs, and inspect per-run variation before attributing small differences to code changes. The harness does not pin cores or control frequency, priority or power settings. When updating the recorded benchmarks, commit the CSV, metadata and README summary together.
+
+### Current recorded measurements
+
+Measurements recorded on **16 December 2026** cover 39 handler and 16 roundtrip workloads, each with **100 samples, 10 warmups and three repetitions**. [results.csv](benchmarks/results.csv) contains both modes, distinguished by the `mode` column. [metadata.json](benchmarks/metadata.json) records the source hashes, build settings and environment for each run.
+
+Hardware and software: Apple M4, 10 logical CPUs, 16 GiB RAM, macOS 15.7.3, Apple Clang 17, Release `-O3 -DNDEBUG`. AC power was recorded before and after both runs. The source hashes in the metadata identify the exact server and benchmark implementations measured.
+
+Selected medians of the three per-run p50s:
+
+| Incoming operation | Handler µs | First reply µs | Final reply µs |
+| --- | ---: | ---: | ---: |
+| Resting buy | 10.25 | 59.17 | 59.17 |
+| Cancel only resting buy | 10.21 | 55.96 | 55.96 |
+| Buy matching 1 order | 32.21 | 57.42 | 57.42 |
+| Buy matching 50 orders | 36.75 | 57.25 | 2,439.33 |
+| Buy matching 101 orders | 37.96 | 58.92 | 4,922.75 |
+| Buy matching 200 orders | 41.12 | 58.33 | 9,727.62 |
+| Buy matching 500 orders | 52.71 | 58.71 | 24,129.54 |
+| Buy matching 1,000 orders | 69.96 | 56.83 | 47,500.50 |
+| Sell matching 1,000 orders | 70.12 | 57.50 | 47,769.42 |
+
+At 100 samples per run, p99 is too coarsely sampled for precise tail claims. Per-run statistics are available in the CSV, including the first resting-buy handler run's much higher median. Handler and client measurements come from separate experiments; the first fill can arrive while matching continues. The roughly 70 µs handler and 48 ms final-delivery figures include different work and do not isolate the cost of TCP, scheduling or client receive processing.
+
+## Known issues and limits
+
+- Trying to enqueue a reply when 1,000 are queued disconnects the session, even if its client reads promptly. A 1,000-fill sweep leaves no room for another reply, including a remainder status. Settlement continues after disconnection, and there is no private replay or account/order snapshot endpoint to reconcile missing reports.
+- One instrument and limit orders only; no quotes, order-book feed, persistence, snapshot queries or reconnect reconciliation.
+- Prices 1–99,999 cents; positive 32-bit quantities; 64-bit cash/share fields. Up to 10,000 accounts, 1,000 sessions and 100,000 resting orders per side.
+- Numeric credentials are transmitted unencrypted, stored directly and echoed in registration/login replies. Deposits are trusted simulation inputs, not external transfers. The server-only multicast feed has no replay or loss recovery.
+- The protocol has no version or byte-order negotiation. C++ peers must share byte order; big-endian execution is not verified. Request IDs identify live orders per account/side, not replay-safe transactions: resending an already filled order can execute it again.
+- The client has one global session/feed and requires one thread per context. TCP connect is synchronous; transport failure has no dedicated application callback. The terminal reports a closed connection when a trading command is attempted.
+- Test coverage does not include exhaustive account/session/order-capacity socket tests, malformed-stream fuzzing, or sustained-load performance measurements.
 
 ## Improvements to test
 
-These are experiments to benchmark, not assumed performance improvements:
+Planned performance experiments:
 
 - Increase the TCP socket receive-buffer size and measure its effect.
 - Compare processing directly from TCP callbacks with an SPSC queue and a separate engine thread.
@@ -203,7 +312,7 @@ These are experiments to benchmark, not assumed performance improvements:
 
 ## Features to add
 
-- More bot strategies and client tools built on the shared client interface.
+- Trading strategies and more client tools built on the shared client interface.
 - Account/order snapshots and client reconnection support.
 - Additional market-data messages beyond the existing UDP multicast trade feed.
 - Additional order types, such as market orders.
@@ -212,27 +321,18 @@ These are experiments to benchmark, not assumed performance improvements:
 ## Layout
 
 ```text
-server.cpp                      Server, protocol, accounts, matching and order books
-project.py                      Dependency setup, build/run commands and test selection
-CMakeLists.txt                  C++20 build, test targets and sanitizer option
-client/client.hpp               Header-only TCP/multicast helpers and event handler declarations
-client/terminal.cpp             Interactive commands and terminal event handlers
-client/README.md                Client commands, threading and bot usage
-examples/buy_cancel_bot.cpp     Small authenticated buy/cancel API example
-examples/socket_demo/           Standalone synchronous/asynchronous TCP learning examples
-tests/test_client.py            Terminal/bot integration checks
-tests/test_client_core.cpp      Header-only transport and dispatch checks
-tests/test_server.py            Named multi-client socket scenarios
-tests/test_network_support.py   Socket/process helpers and Python case selection
-tests/reference_model.py        Independent model for randomized checks
-tests/test_accept_reset.py      Accept-loop reset regression
-tests/check_project_workflow.py Checks setup reuse, selection and server launch through project.py
-examples/trade_receiver.cpp     Minimal multicast trade-feed listener
-tests/test_announce.cpp         UDP trade events, multicast subscribers and queue overflow
-tests/test_matching.cpp         Focused matching/accounting checks
-tests/test_cancel_replies.cpp   Cancellation reply checks
-tests/test_support.hpp          Shared C++ test fixture
-.github/workflows/ci.yml        Normal/sanitizer workflow checks on macOS, Linux and Windows
+server.cpp                     Server, protocol, accounts and matching
+project.py                     Configure/build/run/test/benchmark launcher
+CMakeLists.txt                 One Release build and CTest registration
+client/client.hpp              Header-only transport and raw reply handlers
+client/terminal.cpp            Terminal parsing, decoding and display
+benchmarks/handler_latency.cpp Direct handler measurements
+benchmarks/roundtrip_latency.cpp Client-observed first/final reply measurements
+benchmarks/run_roundtrip.py    Server lifetime for the roundtrip harness
+benchmarks/results.csv        Current recorded dataset, both modes
+benchmarks/metadata.json      Source, build and environment metadata
+tests/                        C++ fixtures, socket tests and launcher checks
+.github/workflows/ci.yml       Linux/macOS/Windows build and test workflow
 ```
 
 ## License

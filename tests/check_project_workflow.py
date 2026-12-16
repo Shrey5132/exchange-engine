@@ -1,10 +1,4 @@
-"""Exercise project.py as a user would, after project.py setup has completed.
-
-CI runs this on each OS in both normal and sanitizer modes. This checks the
-launcher itself; the server scenarios are still run separately by CTest.
-"""
-
-import argparse
+"""Check launcher behavior after setup. CI also runs the full CTest suite."""
 import json
 import os
 from pathlib import Path
@@ -13,17 +7,15 @@ import socket
 import struct
 import subprocess
 import sys
-import tempfile
-from types import SimpleNamespace
-from unittest import mock
 import time
+from unittest import mock
 
+sys.dont_write_bytecode = True
 if not __debug__:
     raise SystemExit("Workflow checks require Python assertions; remove -O/-OO and PYTHONOPTIMIZE.")
-
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-import project  # Importing the launcher does not run main().
+import project
 
 CPP_CASE = "test_execution_cash_is_calculated_using_64_bits"
 SOCKET_CASE = "test_login_with_the_wrong_password_fails"
@@ -58,27 +50,27 @@ def check_listing_and_invalid_names():
 
     # Operation / Checks: a typo must not silently run the entire suite.
     invalid = run_and_capture(
-        project_command("test", "matching", "--case", "no_such_case"), expect_success=False
+        project_command("test", "matching", "no_such_case"), expect_success=False
     )
     assert "Unknown test case" in invalid.stderr
     assert "Running test_" not in invalid.stdout
     conflicting = run_and_capture(
-        project_command("test", "matching", "--list", "--case", CPP_CASE), expect_success=False
+        project_command("test", "matching", CPP_CASE, "--list"), expect_success=False
     )
-    assert "Use either --list or --case" in conflicting.stderr
+    assert "cannot be combined with --list" in conflicting.stderr
 
 
-def check_individual_cpp_case(options):
+def check_individual_cpp_case():
     # Setup / Operation.
-    result = run_and_capture(project_command("test", "matching", "--case", CPP_CASE, *options))
+    result = run_and_capture(project_command("test", "matching", CPP_CASE))
     # Checks: only the selected C++ function was invoked.
     assert result.stdout.count("Running test_") == 1
     assert "Running " + CPP_CASE in result.stdout
 
 
-def check_individual_socket_case(options, build_directory):
+def check_individual_socket_case(build_directory):
     # Setup / Operation.
-    run_and_capture(project_command("test", "end_to_end", "--case", SOCKET_CASE, *options))
+    run_and_capture(project_command("test", "end_to_end", SOCKET_CASE))
     # Checks: the report must contain exactly the selected Python scenario.
     report = json.loads(
         (build_directory / "test-results" / SOCKET_CASE / "results.json").read_text(
@@ -90,18 +82,7 @@ def check_individual_socket_case(options, build_directory):
     assert report["results"][0]["status"] == "passed"
 
 
-def check_mismatched_build_mode_is_rejected(sanitize, build_directory):
-    # Setup: deliberately request the opposite mode in this same build directory.
-    options = []
-    if not sanitize:
-        options.append("--sanitize")
-    options.extend(["--build-dir", str(build_directory)])
-    # Operation / Checks.
-    result = run_and_capture(project_command("build", *options), expect_success=False)
-    assert "different sanitizer mode" in result.stderr
-
-
-def check_server_launch(options, build_directory):
+def check_server_launch(build_directory):
     # Setup: the tests own every process started below and must leave no server behind.
     log_path = build_directory / "project-run-check.log"
     process_options = {}
@@ -112,7 +93,7 @@ def check_server_launch(options, build_directory):
 
     with log_path.open("w") as log:
         process = subprocess.Popen(
-            project_command("run", *options),
+            project_command("run"),
             cwd=ROOT,
             stdout=log,
             stderr=log,
@@ -144,7 +125,7 @@ def check_server_launch(options, build_directory):
             # The client target may be rebuilt while the server is running,
             # including on Windows where rebuilding server.exe would fail.
             terminal = subprocess.run(
-                project_command("terminal", *options),
+                project_command("terminal"),
                 cwd=ROOT,
                 input="help\nquit\n",
                 capture_output=True,
@@ -179,7 +160,7 @@ def check_server_launch(options, build_directory):
         raise AssertionError("Launcher check left a server behind")
 
 
-def check_busy_port_has_a_consistent_error(options):
+def check_busy_port_has_a_consistent_error():
     # Setup: reserve the server port without starting a server or a build.
     with socket.socket() as listener:
         # Unix may retain recently closed connections in TIME_WAIT. Match Asio's
@@ -189,123 +170,20 @@ def check_busy_port_has_a_consistent_error(options):
         listener.bind(("127.0.0.1", 9000))
         listener.listen(8)
         # Operation / Checks: all entry points reject it before doing any work.
-        result = run_and_capture(project_command("run", *options), expect_success=False)
+        result = run_and_capture(project_command("run"), expect_success=False)
         assert "Port 9000 is already in use" in result.stderr
         assert "> cmake" not in result.stdout
-        result = run_and_capture(project_command("build", *options), expect_success=False)
+        result = run_and_capture(project_command("build"), expect_success=False)
         assert "Port 9000 is already in use" in result.stderr
         result = run_and_capture(
-            project_command("setup", "--no-install", *options), expect_success=False
+            project_command("setup"), expect_success=False
         )
         assert "Port 9000 is already in use" in result.stderr
         result = run_and_capture(
-            project_command("test", "matching", *options), expect_success=False
+            project_command("test", "matching"), expect_success=False
         )
         assert "Port 9000 is already in use" in result.stderr
         assert "Running test_" not in result.stdout
-
-
-def check_paths_and_remembered_dependencies():
-    # Setup: a tiny fake CMake cache is sufficient to check path decisions.
-    # No compiler, installer or network request runs in this check.
-    with tempfile.TemporaryDirectory(prefix="exchange-path-check-") as directory:
-        root = Path(directory).resolve()
-        vcpkg = root / "custom dependencies" / "vcpkg"
-        toolchain = vcpkg / "scripts/buildsystems/vcpkg.cmake"
-        toolchain.parent.mkdir(parents=True)
-        toolchain.write_text("# Test toolchain location\n", encoding="utf-8")
-        normal_build = root / "build"
-        normal_build.mkdir()
-        (normal_build / "CMakeCache.txt").write_text(
-            "CMAKE_TOOLCHAIN_FILE:FILEPATH=" + str(toolchain) + "\n", encoding="utf-8"
-        )
-        arguments = SimpleNamespace(vcpkg_root=None)
-        environment_with_vcpkg_default = dict(os.environ)
-        # A system default must not override a previously selected custom root.
-        environment_with_vcpkg_default["VCPKG_ROOT"] = str(root / "system-default-vcpkg")
-        environment_with_vcpkg_default.pop("VCPKG_INSTALLATION_ROOT", None)
-        with mock.patch.object(project, "PROJECT_ROOT", root), mock.patch.dict(
-            os.environ, environment_with_vcpkg_default, clear=True
-        ):
-            # Operation / Checks: sanitizer setup reuses the normal setup's location.
-            assert project.choose_vcpkg_root(arguments, root / "build-sanitize") == vcpkg
-            assert project.resolve_project_path(Path("relative folder")) == root / "relative folder"
-            assert (
-                project.resolve_project_path(Path("~/exchange-build"))
-                == Path.home() / "exchange-build"
-            )
-            arguments.vcpkg_root = Path("different dependencies")
-            assert (
-                project.choose_vcpkg_root(arguments, root / "build-sanitize")
-                == root / "different dependencies"
-            )
-
-
-def check_no_install_blocks_macos_installers():
-    # Setup: pretend Apple's developer tools are absent; intercept installers.
-    missing = subprocess.CompletedProcess(["xcode-select", "-p"], 1)
-    with mock.patch.object(project.subprocess, "run", return_value=missing), mock.patch.object(
-        project, "run_command"
-    ) as installer:
-        # Operation / Checks: --no-install must fail before invoking an installer.
-        try:
-            project.setup_macos(no_install=True)
-        except project.SetupError as error:
-            assert "Missing Apple Command Line Tools" in str(error)
-        else:
-            raise AssertionError("Missing developer tools were ignored")
-        installer.assert_not_called()
-
-
-def check_no_install_blocks_linux_installers():
-    # Setup: pretend compiler/CMake/Boost are absent; intercept installers.
-    with mock.patch.object(project.shutil, "which", return_value=None), mock.patch.object(
-        project, "unix_boost_is_available", return_value=False
-    ), mock.patch.object(project, "run_command") as installer:
-        # Operation / Checks.
-        try:
-            project.setup_linux(no_install=True)
-        except project.SetupError as error:
-            assert "Missing" in str(error)
-        else:
-            raise AssertionError("Missing Linux dependencies were ignored")
-        installer.assert_not_called()
-
-
-def check_no_install_blocks_windows_installers():
-    # Setup: pretend Visual Studio is absent; do not execute Windows tools.
-    with mock.patch.object(project.platform, "machine", return_value="AMD64"), mock.patch.object(
-        project, "find_visual_studio", return_value=None
-    ), mock.patch.object(project, "install_windows_package") as installer:
-        # Operation / Checks.
-        try:
-            project.setup_windows(no_install=True, vcpkg_root=ROOT / "unused-vcpkg", sanitize=False)
-        except project.SetupError as error:
-            assert "Missing Visual Studio" in str(error)
-        else:
-            raise AssertionError("Missing Windows dependencies were ignored")
-        installer.assert_not_called()
-
-
-def check_custom_build_from_another_directory(options, sanitize):
-    # Setup: use spaces in the build path and run from outside the checkout.
-    mode = "sanitize" if sanitize else "normal"
-    build_path = "build/alternate workflow " + mode
-    custom_options = [*options, "--build-dir", build_path]
-    with tempfile.TemporaryDirectory(prefix="exchange-outside-repo-") as directory:
-        # Operation: repeat the same setup command; no dependency installation needed.
-        run_and_capture(
-            project_command("setup", "--no-install", *custom_options), working_directory=directory
-        )
-        # Checks: both compiled and socket cases work from that terminal too.
-        run_and_capture(
-            project_command("test", "matching", "--case", CPP_CASE, *custom_options),
-            working_directory=directory,
-        )
-        run_and_capture(
-            project_command("test", "end_to_end", "--case", SOCKET_CASE, *custom_options),
-            working_directory=directory,
-        )
 
 
 def check_optimized_python_is_rejected():
@@ -321,11 +199,11 @@ def check_optimized_python_is_rejected():
         assert "Tests require Python assertions" in result.stderr
 
 
-def check_server_cleanup_on_failure(build_directory, sanitize):
+def check_server_cleanup_on_failure(build_directory):
     import test_network_support as network
 
     # Setup: use the same helper as the real socket suites.
-    server = project.executable_path(build_directory, "server", sanitize)
+    server = project.executable("server")
     with mock.patch.object(network, "SERVER_BINARY", server), mock.patch.object(
         network, "OUTPUT_DIRECTORY", build_directory
     ):
@@ -341,7 +219,7 @@ def check_server_cleanup_on_failure(build_directory, sanitize):
         # Checks: the failure propagates and both resources have been released.
         assert process.poll() is not None
         assert not network.connected_test_clients
-        project.check_server_port_is_available()
+        project.check_server_port()
 
 
 def check_server_cleanup_after_termination_timeout():
@@ -383,35 +261,22 @@ def check_test_registration():
             ]
             assert len(calls) == 1
             names = [node.id for node in calls[0].args[0].elts]
-        assert names == project.discover_test_cases(suite), suite
+        assert names == project.test_cases(suite), suite
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sanitize", action="store_true")
-    arguments = parser.parse_args()
-    options = []
-    if arguments.sanitize:
-        options.append("--sanitize")
-        build_directory = ROOT / "build-sanitize"
-    else:
-        build_directory = ROOT / "build"
-
     check_test_registration()
     check_optimized_python_is_rejected()
     check_server_cleanup_after_termination_timeout()
-    check_server_cleanup_on_failure(build_directory, arguments.sanitize)
-    check_paths_and_remembered_dependencies()
-    check_no_install_blocks_macos_installers()
-    check_no_install_blocks_linux_installers()
-    check_no_install_blocks_windows_installers()
+    check_server_cleanup_on_failure(project.BUILD)
     check_listing_and_invalid_names()
-    check_individual_cpp_case(options)
-    check_individual_socket_case(options, build_directory)
-    check_mismatched_build_mode_is_rejected(arguments.sanitize, build_directory)
-    check_server_launch(options, build_directory)
-    check_busy_port_has_a_consistent_error(options)
-    check_custom_build_from_another_directory(options, arguments.sanitize)
+    check_individual_cpp_case()
+    check_individual_socket_case(project.BUILD)
+    check_server_launch(project.BUILD)
+    check_busy_port_has_a_consistent_error()
+    # The launcher resolves paths relative to itself, even from another directory.
+    run_and_capture(project_command("test", "matching", CPP_CASE.removeprefix("test_")),
+                    working_directory=ROOT.parent)
     print("Project workflow checks passed.", flush=True)
 
 

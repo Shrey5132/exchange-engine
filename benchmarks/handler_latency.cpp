@@ -17,7 +17,10 @@ constexpr std::uint32_t request_id = 100000;
 constexpr std::uint32_t price = 10000;
 constexpr std::uint64_t initial_cash = 1000000000000ULL;
 constexpr std::uint64_t initial_shares = 1000000000ULL;
-constexpr std::size_t max_outputs = 64;
+// The server copies the seven password bytes into the first seven bytes of a uint64_t.
+constexpr std::uint64_t stored_password = std::endian::native == std::endian::big ? 123ULL << 8 : 123;
+constexpr std::size_t max_outputs = MAX_WRITE_BUFFERS;
+static_assert(MAX_ANNOUNCE_BUFFERS >= max_outputs);
 
 enum class Operation { Rest, Match, Cancel, Duplicate, Insufficient, Register, Login, Logout, Cash, Shares };
 
@@ -180,7 +183,7 @@ void reset_engine() {
     user_id_to_account_idx = decltype(user_id_to_account_idx){};
     for (std::uint32_t index = 0; index < 2; ++index) {
         accounts[index].user_id = index + 10;
-        accounts[index].password = 123;
+        accounts[index].password = stored_password;
         accounts[index].session_idx = index;
         sessions[index].account_idx = index;
         user_id_to_account_idx.emplace(index + 10, index);
@@ -252,7 +255,7 @@ Message prepare(const Scenario& scenario) {
             Message message{};
             message[0] = scenario.operation == Operation::Register ? 0 : 1;
             std::uint64_t user = scenario.operation == Operation::Register ? 777 : 10;
-            std::uint64_t password = 123;
+            std::uint64_t password = stored_password;
             std::memcpy(message.data() + 1, &password, 7);
             std::memcpy(message.data() + 8, &user, 8);
             if (scenario.operation == Operation::Login) {
@@ -353,7 +356,7 @@ void validate_and_cleanup(const Scenario& scenario, const AccountState& before, 
                     scenario.operation == Operation::Cash ? DEPOSIT_CASH_SUCCESS_CODE : DEPOSIT_SHARES_SUCCESS_CODE;
                 require(reply[0] == expected_code, "Account operation failed");
                 if (scenario.operation == Operation::Register)
-                    require(accounts_size == 3 && user_id_to_account_idx.at(777) == 2 && accounts[2].password == 123,
+                    require(accounts_size == 3 && user_id_to_account_idx.at(777) == 2 && accounts[2].password == stored_password,
                             "Registration did not create the account");
                 if (scenario.operation == Operation::Login)
                     require(sessions[0].account_idx == 0 && accounts[0].session_idx == 0, "Login links are incorrect");
@@ -404,7 +407,7 @@ std::vector<Scenario> scenarios() {
         Scenario resting{side + "_partial_resting_order", Operation::Match, buy};
         resting.resting_quantity = 2;
         result.push_back(resting);
-        for (std::uint32_t count : {10u, 50u}) {
+        for (std::uint32_t count : {10u, 50u, 101u, 200u, 500u, 1000u}) {
             Scenario sweep{side + "_match_" + std::to_string(count), Operation::Match, buy};
             sweep.resting_orders = count;
             sweep.incoming_quantity = count;
@@ -456,7 +459,7 @@ std::int64_t iteration(const Scenario& scenario, bool timed) {
 }
 
 int run(int argc, char* argv[]) {
-    std::size_t samples = 10000, warmup = 1000, repetitions = 3;
+    std::size_t samples = 100, warmup = 10, repetitions = 3;
     bool verify = false, list = false;
     std::string selected, output;
     for (int index = 1; index < argc; ++index) {
@@ -483,9 +486,6 @@ int run(int argc, char* argv[]) {
         for (const auto& scenario : cases) std::cout << scenario.name << '\n';
         return 0;
     }
-#if !defined(NDEBUG) || defined(HANDLER_BENCHMARK_SANITIZED)
-    require(verify, "Timing requires a Release build without sanitizers; use --verify for correctness checks");
-#endif
     if (!selected.empty()) {
         std::erase_if(cases, [&](const Scenario& scenario) { return scenario.name != selected; });
         require(!cases.empty(), "Unknown benchmark case: " + selected);

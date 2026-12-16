@@ -1,0 +1,177 @@
+{
+  "recorded_date": "2026-12-16",
+  "description": "Latest full handler and roundtrip suites on the same server. Original run metadata preserved; see the root README for boundaries and limitations.",
+  "runs": {
+    "handler": {
+      "started_utc": "2026-12-16T16:05:19.395321+00:00",
+      "status": "success",
+      "commit": "cae9268ed5a30792a790b34a4479eb1ec21a935f",
+      "working_tree": [
+        " M .gitignore",
+        " M CMakeLists.txt",
+        " M README.md",
+        " M benchmarks/README.md",
+        " M benchmarks/handler_latency.cpp",
+        " M benchmarks/results/2026-12-15-apple-m4/README.md",
+        " D benchmarks/results/2026-12-15-apple-m4/handler_latency.cpp.txt",
+        " M project.py",
+        " M server.cpp",
+        " M tests/test_matching.cpp",
+        " M tests/test_server.py",
+        "?? benchmarks/results/2026-12-15-apple-m4/handler_latency.cpp",
+        "?? benchmarks/results/2026-12-16-apple-m4-handler/",
+        "?? benchmarks/results/2026-12-16-apple-m4-roundtrip/",
+        "?? benchmarks/roundtrip_latency.cpp",
+        "?? benchmarks/run_roundtrip.py"
+      ],
+      "source_sha256": {
+        "server.cpp": "1a85d1cdf63d3924728397cd535e4dc6ce349f97a7b561abe5b64e98d529764d",
+        "benchmarks/handler_latency.cpp": "71f237278e546c7d8cce2036d66e97c67e3b73d19a8064cb7216fc7fca5a52ca",
+        "project.py": "93e2026f962e5316afe67013a2568a49d0341a1b51d1e123247e0179ccd4b0b2",
+        "CMakeLists.txt": "a14ecfe26cd2f4638b3b42c3e76c6b3585ae6d5bc45abad9e8be397cf4330490"
+      },
+      "samples_per_case_per_run": 100,
+      "warmup_per_case_per_run": 10,
+      "repetitions": 3,
+      "case": null,
+      "settle_seconds": 10.0,
+      "configuration": "Release",
+      "build": {
+        "Boost_DIR": "/opt/homebrew/lib/cmake/Boost-1.90.0",
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "",
+        "CMAKE_CXX_FLAGS_DEBUG": "-g",
+        "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "ENABLE_SANITIZERS": "OFF",
+        "CMAKE_GENERATOR": "Unix Makefiles",
+        "compiler_version": "Apple clang version 17.0.0 (clang-1700.4.4.1)\nTarget: arm64-apple-darwin24.6.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin"
+      },
+      "environment_before": {
+        "platform": "macOS-15.7.3-arm64-arm-64bit-Mach-O",
+        "architecture": "arm64",
+        "cpu": "Apple M4",
+        "logical_cpus": 10,
+        "load_average": [
+          1.2568359375,
+          1.79833984375,
+          1.7509765625
+        ],
+        "memory_bytes": "17179869184",
+        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t100%; charged; 0:00 remaining present: true",
+        "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+        "power_settings": "Battery Power:\n Sleep On Power Button 1\n lowpowermode         0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             0\n hibernatefile        /var/vm/sleepimage\n displaysleep         180\n womp                 0\n networkoversleep     0\n sleep                1\n lessbright           0\n tcpkeepalive         1\n disksleep            10\nAC Power:\n Sleep On Power Button 1\n lowpowermode         0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         0\n womp                 1\n networkoversleep     0\n sleep                1\n tcpkeepalive         1\n disksleep            10",
+        "swap": "vm.swapusage: total = 2048.00M  used = 863.25M  free = 1184.75M  (encrypted)"
+      },
+      "measurement": "steady_clock elapsed time around handle_msg; includes TCP/UDP initiation, excludes completion",
+      "mode": "handler",
+      "workload": "warm isolated operations; both participants connected; outputs drained between samples",
+      "finished_utc": "2026-12-16T16:07:24.024623+00:00",
+      "environment_after": {
+        "platform": "macOS-15.7.3-arm64-arm-64bit-Mach-O",
+        "architecture": "arm64",
+        "cpu": "Apple M4",
+        "logical_cpus": 10,
+        "load_average": [
+          1.515625,
+          1.71240234375,
+          1.72265625
+        ],
+        "memory_bytes": "17179869184",
+        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t100%; charged; 0:00 remaining present: true",
+        "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+        "power_settings": "Battery Power:\n Sleep On Power Button 1\n lowpowermode         0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             0\n hibernatefile        /var/vm/sleepimage\n displaysleep         180\n womp                 0\n networkoversleep     0\n sleep                1\n lessbright           0\n tcpkeepalive         1\n disksleep            10\nAC Power:\n Sleep On Power Button 1\n lowpowermode         0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         0\n womp                 1\n networkoversleep     0\n sleep                1\n tcpkeepalive         1\n disksleep            10",
+        "swap": "vm.swapusage: total = 2048.00M  used = 863.25M  free = 1184.75M  (encrypted)"
+      }
+    },
+    "roundtrip": {
+      "started_utc": "2026-12-16T16:07:24.429639+00:00",
+      "status": "success",
+      "commit": "cae9268ed5a30792a790b34a4479eb1ec21a935f",
+      "working_tree": [
+        " M .gitignore",
+        " M CMakeLists.txt",
+        " M README.md",
+        " M benchmarks/README.md",
+        " M benchmarks/handler_latency.cpp",
+        " M benchmarks/results/2026-12-15-apple-m4/README.md",
+        " D benchmarks/results/2026-12-15-apple-m4/handler_latency.cpp.txt",
+        " M project.py",
+        " M server.cpp",
+        " M tests/test_matching.cpp",
+        " M tests/test_server.py",
+        "?? benchmarks/results/2026-12-15-apple-m4/handler_latency.cpp",
+        "?? benchmarks/results/2026-12-16-apple-m4-handler/",
+        "?? benchmarks/results/2026-12-16-apple-m4-roundtrip/",
+        "?? benchmarks/roundtrip_latency.cpp",
+        "?? benchmarks/run_roundtrip.py"
+      ],
+      "source_sha256": {
+        "server.cpp": "1a85d1cdf63d3924728397cd535e4dc6ce349f97a7b561abe5b64e98d529764d",
+        "benchmarks/roundtrip_latency.cpp": "8744a36298d379df1ad5669cd65c4d19fe31d4d3f69d9dabe7e11f0fac933e38",
+        "project.py": "93e2026f962e5316afe67013a2568a49d0341a1b51d1e123247e0179ccd4b0b2",
+        "CMakeLists.txt": "a14ecfe26cd2f4638b3b42c3e76c6b3585ae6d5bc45abad9e8be397cf4330490",
+        "benchmarks/run_roundtrip.py": "4822b9ab4d658b37823c1ae37a726e1a2f34a377e02eb502f3fc0691260a6fee"
+      },
+      "samples_per_case_per_run": 100,
+      "warmup_per_case_per_run": 10,
+      "repetitions": 3,
+      "case": null,
+      "settle_seconds": 10.0,
+      "configuration": "Release",
+      "build": {
+        "Boost_DIR": "/opt/homebrew/lib/cmake/Boost-1.90.0",
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "",
+        "CMAKE_CXX_FLAGS_DEBUG": "-g",
+        "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "ENABLE_SANITIZERS": "OFF",
+        "CMAKE_GENERATOR": "Unix Makefiles",
+        "compiler_version": "Apple clang version 17.0.0 (clang-1700.4.4.1)\nTarget: arm64-apple-darwin24.6.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin"
+      },
+      "environment_before": {
+        "platform": "macOS-15.7.3-arm64-arm-64bit-Mach-O",
+        "architecture": "arm64",
+        "cpu": "Apple M4",
+        "logical_cpus": 10,
+        "load_average": [
+          1.515625,
+          1.71240234375,
+          1.72265625
+        ],
+        "memory_bytes": "17179869184",
+        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t100%; charged; 0:00 remaining present: true",
+        "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+        "power_settings": "Battery Power:\n Sleep On Power Button 1\n lowpowermode         0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             0\n hibernatefile        /var/vm/sleepimage\n displaysleep         180\n womp                 0\n networkoversleep     0\n sleep                1\n lessbright           0\n tcpkeepalive         1\n disksleep            10\nAC Power:\n Sleep On Power Button 1\n lowpowermode         0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         0\n womp                 1\n networkoversleep     0\n sleep                1\n tcpkeepalive         1\n disksleep            10",
+        "swap": "vm.swapusage: total = 2048.00M  used = 863.25M  free = 1184.75M  (encrypted)"
+      },
+      "measurement": "client steady_clock immediately before async_write to first/final full reply callback",
+      "mode": "roundtrip",
+      "workload": "warm isolated operations; both participants connected; outputs drained between samples",
+      "finished_utc": "2026-12-16T16:09:10.855075+00:00",
+      "environment_after": {
+        "platform": "macOS-15.7.3-arm64-arm-64bit-Mach-O",
+        "architecture": "arm64",
+        "cpu": "Apple M4",
+        "logical_cpus": 10,
+        "load_average": [
+          2.0693359375,
+          1.86181640625,
+          1.77783203125
+        ],
+        "memory_bytes": "17179869184",
+        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t100%; charged; 0:00 remaining present: true",
+        "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+        "power_settings": "Battery Power:\n Sleep On Power Button 1\n lowpowermode         0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             0\n hibernatefile        /var/vm/sleepimage\n displaysleep         180\n womp                 0\n networkoversleep     0\n sleep                1\n lessbright           0\n tcpkeepalive         1\n disksleep            10\nAC Power:\n Sleep On Power Button 1\n lowpowermode         0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         0\n womp                 1\n networkoversleep     0\n sleep                1\n tcpkeepalive         1\n disksleep            10",
+        "swap": "vm.swapusage: total = 2048.00M  used = 863.25M  free = 1184.75M  (encrypted)"
+      }
+    }
+  }
+}

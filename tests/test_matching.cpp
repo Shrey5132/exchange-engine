@@ -653,42 +653,37 @@ void test_execution_cash_is_calculated_using_64_bits() {
 
 void test_matching_finishes_after_outgoing_queue_disconnects_seller() {
     start_test(__func__);
-    // Setup: Alice owns a low bid; Bob owns 120 better one-share bids.
+    // Setup: Alice owns a low bid; Bob owns 1200 better one-share bids.
     reset_server_state();
     const std::uint32_t alice = 0;
     const std::uint32_t bob = 1;
     connect_logged_in_client(alice, alice);
     connect_logged_in_client(bob, bob);
-    accounts[alice].shares = 200;
+    accounts[alice].shares = 2000;
     accounts[alice].balance = 1000;
-    accounts[bob].balance = 100000;
+    accounts[bob].balance = 1000000;
     place_buy_order(alice, 1, 90, 5);
     finish_outgoing_writes();
     check_reply_type(alice, BUY_STORED_CODE);
-    for (std::uint32_t request_id = 1; request_id <= 120; ++request_id) {
+    for (std::uint32_t request_id = 1; request_id <= 1200; ++request_id) {
         place_buy_order(bob, request_id, 100, 1);
-        // Drain acknowledgements so setup itself does not disconnect Bob.
-        if (request_id % 30 == 0) {
-            finish_outgoing_writes();
-            for (int reply_idx = 0; reply_idx < 30; ++reply_idx) {
-                check_reply_type(bob, BUY_STORED_CODE);
-            }
-        }
+        finish_outgoing_writes();
+        check_reply_type(bob, BUY_STORED_CODE);
     }
 
     // Operation: one handler generates more replies than either queue can hold.
-    Message request = make_order_message(SELL_COMMAND, 2, 90, 123);
+    Message request = make_order_message(SELL_COMMAND, 2, 90, 1203);
     handle_sell_msg(alice, request);
     finish_outgoing_writes();
 
-    // Checks: complete 120 trades, then reject the self-trade remainder despite
+    // Checks: complete 1200 trades, then reject the self-trade remainder despite
     // close_session() having cleared Alice's session.account_idx during matching.
     check(!sessions[alice].active, "Alice should be disconnected at the queue limit");
     check(accounts[alice].session_idx == NULL_IDX, "Alice's account should be offline");
-    check(accounts[alice].shares == 80, "Only the 120 legitimate shares should be sold");
-    check(accounts[alice].balance == 12550, "Trades must settle and own bid must remain reserved");
-    check(accounts[bob].shares == 120, "Bob should receive all 120 shares");
-    check(accounts[bob].balance == 88000, "Bob should pay 12000 cents");
+    check(accounts[alice].shares == 800, "Only the 1200 legitimate shares should be sold");
+    check(accounts[alice].balance == 120550, "Trades must settle and own bid must remain reserved");
+    check(accounts[bob].shares == 1200, "Bob should receive all 1200 shares");
+    check(accounts[bob].balance == 880000, "Bob should pay 120000 cents");
     check(buy_order_id_to_idx.size() == 1, "Alice's own bid must be the only remaining bid");
     std::uint32_t own_bid_idx = buy_order_id_to_idx.at(make_order_lookup_key(alice, 1));
     check(buy_orders[own_bid_idx].quantity == 5, "Alice's own bid should stay unchanged");

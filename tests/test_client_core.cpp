@@ -1,5 +1,4 @@
-// The reply handlers are placeholders. Test transport and wire bytes directly
-// against a local peer, without depending on the unfinished server refactor.
+// Test transport and wire bytes against an independent local peer.
 #include "../client/client.hpp"
 #include <chrono>
 #include <iostream>
@@ -72,210 +71,137 @@ Message order_message(std::uint8_t type, std::uint32_t id = 0,
     return expected;
 }
 
-// Application handlers record decoded values for routing and transport checks.
+// Application handlers receive the original frame, without a decoding adapter.
 std::uint32_t replies_received = 0;
-std::array<std::uint32_t, 3> last_fill{};
-std::array<std::uint32_t, 3> last_trade{};
-std::array<std::uint64_t, 4> decoded{};
-Message invalid_command{};
-void handle_invalid_command(Message& msg) {
-    decoded = {0, 0, 0, 0};
-    invalid_command = msg;
+Message last_reply{};
+std::uint8_t routed_code = 255;
+std::array<std::uint32_t, 3> last_fill{}, last_trade{};
+std::uint32_t read_u32(const Message& message, std::size_t offset);
+void record_reply(std::uint8_t code, Message& msg) {
+    routed_code = code;
+    last_reply = msg;
 }
-void handle_open_account_success(std::uint64_t user_id) {
-    decoded = {1, 0, 0, 0};
-    decoded[1] = user_id;
+void handle_invalid_command_msg(Message& msg) {
+    record_reply(0, msg);
 }
-void handle_open_account_failure(std::uint64_t user_id) {
-    decoded = {2, 0, 0, 0};
-    decoded[1] = user_id;
+void handle_open_account_success_msg(Message& msg) {
+    record_reply(1, msg);
 }
-void handle_open_account_server_error(std::uint64_t user_id) {
-    decoded = {3, 0, 0, 0};
-    decoded[1] = user_id;
+void handle_open_account_failure_msg(Message& msg) {
+    record_reply(2, msg);
 }
-void handle_login_success(std::uint64_t user_id) {
-    decoded = {4, 0, 0, 0};
-    decoded[1] = user_id;
+void handle_open_account_server_error_msg(Message& msg) {
+    record_reply(3, msg);
 }
-void handle_login_user_already_logged_in_failure(std::uint64_t user_id) {
-    decoded = {5, 0, 0, 0};
-    decoded[1] = user_id;
+void handle_login_success_msg(Message& msg) {
+    record_reply(4, msg);
 }
-void handle_login_user_not_found_failure(std::uint64_t user_id) {
-    decoded = {6, 0, 0, 0};
-    decoded[1] = user_id;
+void handle_login_user_already_logged_in_failure_msg(Message& msg) {
+    record_reply(5, msg);
 }
-void handle_login_incorrect_password_failure(std::uint64_t user_id) {
-    decoded = {7, 0, 0, 0};
-    decoded[1] = user_id;
+void handle_login_user_not_found_failure_msg(Message& msg) {
+    record_reply(6, msg);
 }
-void handle_login_user_already_logged_in_elsewhere_failure(std::uint64_t user_id) {
-    decoded = {8, 0, 0, 0};
-    decoded[1] = user_id;
+void handle_login_incorrect_password_failure_msg(Message& msg) {
+    record_reply(7, msg);
 }
-void handle_logout_success() {
-    decoded = {9, 0, 0, 0};
+void handle_login_user_already_logged_in_elsewhere_failure_msg(Message& msg) {
+    record_reply(8, msg);
 }
-void handle_logout_failure() {
-    decoded = {10, 0, 0, 0};
+void handle_logout_success_msg(Message& msg) {
+    record_reply(9, msg);
 }
-void handle_deposit_cash_success(std::uint64_t amount) {
-    decoded = {11, 0, 0, 0};
-    decoded[1] = amount;
+void handle_logout_failure_msg(Message& msg) {
+    record_reply(10, msg);
 }
-void handle_deposit_cash_failure(std::uint64_t amount) {
-    decoded = {12, 0, 0, 0};
-    decoded[1] = amount;
+void handle_deposit_cash_success_msg(Message& msg) {
+    record_reply(11, msg);
 }
-void handle_deposit_shares_success(std::uint64_t amount) {
-    decoded = {13, 0, 0, 0};
-    decoded[1] = amount;
+void handle_deposit_cash_failure_msg(Message& msg) {
+    record_reply(12, msg);
 }
-void handle_deposit_shares_failure(std::uint64_t amount) {
-    decoded = {14, 0, 0, 0};
-    decoded[1] = amount;
+void handle_deposit_shares_success_msg(Message& msg) {
+    record_reply(13, msg);
 }
-void handle_buy_not_logged_in(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {15, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_deposit_shares_failure_msg(Message& msg) {
+    record_reply(14, msg);
 }
-void handle_buy_invalid_price(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {16, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_buy_not_logged_in_msg(Message& msg) {
+    record_reply(15, msg);
 }
-void handle_buy_invalid_quantity(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {17, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_buy_invalid_price_msg(Message& msg) {
+    record_reply(16, msg);
 }
-void handle_buy_insufficient_funds(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {18, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_buy_invalid_quantity_msg(Message& msg) {
+    record_reply(17, msg);
 }
-void handle_buy_invalid_request_id(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {19, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_buy_insufficient_funds_msg(Message& msg) {
+    record_reply(18, msg);
 }
-void handle_buy_rejected(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {20, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_buy_invalid_request_id_msg(Message& msg) {
+    record_reply(19, msg);
 }
-void handle_buy_filled(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {21, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
-    last_fill = {request_id, price, quantity};
+void handle_buy_rejected_msg(Message& msg) {
+    record_reply(20, msg);
+}
+void handle_buy_filled_msg(Message& msg) {
+    record_reply(21, msg);
+    last_fill = {read_u32(msg, 4), read_u32(msg, 8), read_u32(msg, 12)};
     ++replies_received;
 }
-void handle_buy_server_error(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {22, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_buy_server_error_msg(Message& msg) {
+    record_reply(22, msg);
 }
-void handle_buy_stored(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {23, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_buy_stored_msg(Message& msg) {
+    record_reply(23, msg);
 }
-void handle_sell_not_logged_in(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {24, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_sell_not_logged_in_msg(Message& msg) {
+    record_reply(24, msg);
 }
-void handle_sell_invalid_price(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {25, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_sell_invalid_price_msg(Message& msg) {
+    record_reply(25, msg);
 }
-void handle_sell_invalid_quantity(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {26, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_sell_invalid_quantity_msg(Message& msg) {
+    record_reply(26, msg);
 }
-void handle_sell_insufficient_shares(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {27, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_sell_insufficient_shares_msg(Message& msg) {
+    record_reply(27, msg);
 }
-void handle_sell_invalid_request_id(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {28, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_sell_invalid_request_id_msg(Message& msg) {
+    record_reply(28, msg);
 }
-void handle_sell_rejected(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {29, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_sell_rejected_msg(Message& msg) {
+    record_reply(29, msg);
 }
-void handle_sell_filled(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {30, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_sell_filled_msg(Message& msg) {
+    record_reply(30, msg);
 }
-void handle_sell_server_error(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {31, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_sell_server_error_msg(Message& msg) {
+    record_reply(31, msg);
 }
-void handle_sell_stored(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {32, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_sell_stored_msg(Message& msg) {
+    record_reply(32, msg);
 }
-void handle_cancel_buy_success(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {33, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_cancel_buy_success_msg(Message& msg) {
+    record_reply(33, msg);
 }
-void handle_cancel_buy_not_logged_in_failure(std::uint32_t request_id) {
-    decoded = {34, 0, 0, 0};
-    decoded[1] = request_id;
+void handle_cancel_buy_not_logged_in_failure_msg(Message& msg) {
+    record_reply(34, msg);
 }
-void handle_cancel_buy_invalid_request_id_failure(std::uint32_t request_id) {
-    decoded = {35, 0, 0, 0};
-    decoded[1] = request_id;
+void handle_cancel_buy_invalid_request_id_failure_msg(Message& msg) {
+    record_reply(35, msg);
 }
-void handle_cancel_sell_success(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    decoded = {36, 0, 0, 0};
-    decoded[1] = request_id;
-    decoded[2] = price;
-    decoded[3] = quantity;
+void handle_cancel_sell_success_msg(Message& msg) {
+    record_reply(36, msg);
 }
-void handle_cancel_sell_not_logged_in_failure(std::uint32_t request_id) {
-    decoded = {37, 0, 0, 0};
-    decoded[1] = request_id;
+void handle_cancel_sell_not_logged_in_failure_msg(Message& msg) {
+    record_reply(37, msg);
 }
-void handle_cancel_sell_invalid_request_id_failure(std::uint32_t request_id) {
-    decoded = {38, 0, 0, 0};
-    decoded[1] = request_id;
+void handle_cancel_sell_invalid_request_id_failure_msg(Message& msg) {
+    record_reply(38, msg);
 }
-void handle_trade(std::uint32_t sequence, std::uint32_t price, std::uint32_t quantity) {
-    last_trade = {sequence, price, quantity};
+void handle_market_msg(Message& msg) {
+    last_trade = {read_u32(msg, 4), read_u32(msg, 8), read_u32(msg, 12)};
 }
 
 std::uint32_t read_u32(const Message& message, std::size_t offset) {
@@ -294,12 +220,17 @@ void test_request_helpers_encode_the_server_protocol() {
         else login(user, password);
         Message expected{};
         expected[0] = type;
-        std::memcpy(expected.data() + 1, &password, 7);
+        for (std::size_t index = 0; index < 7; ++index) {
+            auto shift = 8 * (std::endian::native == std::endian::little ? index : 6 - index);
+            expected[1 + index] = static_cast<std::uint8_t>(password >> shift);
+        }
         std::memcpy(expected.data() + 8, &user, 8);
         check(receive_message(peer.connection) == expected, "Incorrect credential encoding");
     }
     logout();
-    check(receive_message(peer.connection)[0] == LOGOUT_CODE, "Incorrect logout");
+    Message logout_request{};
+    logout_request[0] = LOGOUT_CODE;
+    check(receive_message(peer.connection) == logout_request, "Logout must zero unused bytes");
     const std::uint64_t amount = 0x1020304050607080ULL;
     for (std::uint8_t type : {3, 4}) {
         if (type == 3) deposit_cash(amount);
@@ -313,15 +244,13 @@ void test_request_helpers_encode_the_server_protocol() {
     sell(202, 110, 4);
     cancel_buy(101);
     cancel_sell(202);
-    // Padding and unused fields are not part of the request semantics.
+    // Unused fields are ignored by the server, but must not leak client memory.
     for (Message expected : {order_message(5, 101, 100, 3), order_message(6, 202, 110, 4),
                              order_message(7, 101), order_message(8, 202)}) {
         Message actual = receive_message(peer.connection);
         check(actual[0] == expected[0] && read_u32(actual, 4) == read_u32(expected, 4),
               "Command must preserve its type and caller-supplied ID");
-        if (expected[0] == BUY_CODE || expected[0] == SELL_CODE)
-            check(read_u32(actual, 8) == read_u32(expected, 8) &&
-                  read_u32(actual, 12) == read_u32(expected, 12), "Incorrect price or quantity");
+        check(actual == expected, "Request fields and unused bytes must be deterministic");
     }
 }
 
@@ -430,21 +359,14 @@ void test_market_subscription_receives_messages_and_can_reopen() {
     drain_callbacks();
 }
 
-void test_all_reply_codes_route_to_decoded_handlers() {
+void test_all_reply_codes_route_the_original_message() {
     std::cout << "Running " << __func__ << std::endl;
     for (std::uint8_t code = 0; code < 39; ++code) {
         Message message = order_message(code, 123, 456, 789);
-        const std::uint64_t value = 0x1122334455667788ULL;
-        bool account_or_deposit = (code >= 1 && code <= 8) || (code >= 11 && code <= 14);
-        if (account_or_deposit) std::memcpy(message.data() + 8, &value, 8);
+        message[1] = 42;
         handle_msg(message);
-        check(decoded[0] == code, "Reply routed to the wrong handler");
-        if (code == 0) check(invalid_command == message, "Invalid command must preserve echoed bytes");
-        else if (account_or_deposit) check(decoded[1] == value, "Incorrect user ID/deposit amount");
-        else if (code == 9 || code == 10) check(decoded[1] == 0, "Logout has no payload");
-        else if (code == 34 || code == 35 || code == 37 || code == 38) check(decoded[1] == 123, "Incorrect failed cancellation ID");
-        else check(decoded[1] == 123 && decoded[2] == 456 && decoded[3] == 789,
-                   "Incorrect decoded order fields");
+        check(routed_code == code, "Reply routed to the wrong application handler");
+        check(last_reply == message, "Application must receive every original byte");
     }
 }
 
@@ -455,7 +377,7 @@ int main(int argc, char* argv[]) {
         {"test_queue_overflow_closes_and_waits_before_reusing_buffers", test_queue_overflow_closes_and_waits_before_reusing_buffers},
         {"test_read_loop_waits_for_full_replies_and_decodes_fields", test_read_loop_waits_for_full_replies_and_decodes_fields},
         {"test_market_subscription_receives_messages_and_can_reopen", test_market_subscription_receives_messages_and_can_reopen},
-        {"test_all_reply_codes_route_to_decoded_handlers", test_all_reply_codes_route_to_decoded_handlers},
+        {"test_all_reply_codes_route_the_original_message", test_all_reply_codes_route_the_original_message},
     };
     int ran = 0;
     try {

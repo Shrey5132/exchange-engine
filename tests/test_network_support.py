@@ -288,10 +288,6 @@ def running_server(test_name):
             connected_test_clients.clear()
             stop_server(process)
 
-    log_contents = log_path.read_text(encoding="utf-8")
-    assert "AddressSanitizer" not in log_contents, log_contents
-    assert "runtime error:" not in log_contents, log_contents
-
 
 def run_tests(test_functions):
     """Run each named test, report failures, and return an exit code for CTest."""

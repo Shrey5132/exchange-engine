@@ -2,6 +2,10 @@
 stop the server from accepting future clients. No matching is involved here.
 """
 
+import sys
+
+sys.dont_write_bytecode = True
+
 import test_network_support as network
 
 

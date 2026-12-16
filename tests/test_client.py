@@ -1,10 +1,12 @@
-"""Exercise the actual terminal and example bot against a fresh real server."""
+"""Exercise the actual terminal against a fresh real server."""
 
 import contextlib
 import subprocess
 import socket
 import sys
 import time
+
+sys.dont_write_bytecode = True
 
 import test_network_support as network
 
@@ -109,13 +111,11 @@ def test_two_terminals_receive_unsolicited_fills_and_multicast_trades():
             authenticate_terminal(buyer, buyer_log, 2002)
             send(seller, "deposit shares 6", "trades")
             send(buyer, "deposit cash 1000", "trades")
-            wait_for(seller, seller_log, "Queued trades")
-            wait_for(buyer, buyer_log, "Queued trades")
+            wait_for(seller, seller_log, "Trades on")
+            wait_for(buyer, buyer_log, "Trades on")
             wait_for(seller, seller_log, "Reply deposit_shares_success amount=6")
             wait_for(buyer, buyer_log, "Reply deposit_cash_success amount=1000")
 
-            # Allow the separately scheduled subscriptions to finish.
-            time.sleep(0.05)
             # Operation: the seller remains idle while the buyer executes it.
             send(seller, "sell 1 100 3")
             wait_for(seller, seller_log, "Reply sell_stored request=1")
@@ -129,48 +129,14 @@ def test_two_terminals_receive_unsolicited_fills_and_multicast_trades():
 
             # Leaving and rejoining the group must not duplicate receive operations.
             send(seller, "trades off")
-            wait_for(seller, seller_log, "Queued trades")
-            time.sleep(0.05)
+            wait_for(seller, seller_log, "Trades off")
             send(seller, "trades")
-            wait_for(seller, seller_log, "Queued trades", count=3)
-            time.sleep(0.05)
+            wait_for(seller, seller_log, "Trades on", count=2)
             send(seller, "sell 2 100 3")
             wait_for(seller, seller_log, "Reply sell_stored request=2")
             send(buyer, "buy 2 110 3")
             wait_for(seller, seller_log, "Trade 1 price=100 quantity=3")
             wait_for(buyer, buyer_log, "Trade 1 price=100 quantity=3")
-
-
-def test_example_bot_logs_in_places_and_cancels_using_the_shared_client():
-    with network.running_server("bot_operations"):
-        # Setup: a human creates and funds the bot account, then logs out.
-        human = network.connect_client()
-        network.send_message(human, network.make_register_request(3001))
-        network.check_reply(human, network.reply_to(network.make_register_request(3001), network.OPEN_ACCOUNT_SUCCESS_CODE))
-        network.send_message(human, network.make_login_request(3001))
-        network.check_reply(human, network.reply_to(network.make_login_request(3001), network.LOGIN_SUCCESS_CODE))
-        network.deposit_cash(human, 1000)
-        network.send_message(human, network.make_order_message(network.LOGOUT_COMMAND))
-        network.check_reply(human, network.reply_to(network.make_order_message(network.LOGOUT_COMMAND), network.LOGOUT_SUCCESS_CODE))
-
-        # Operation: the bot authenticates its own connection using the same account.
-        result = subprocess.run(
-            [str(executable("buy_cancel_bot")), "3001", "100", "5"],
-            input=str(network.DEFAULT_PASSWORD) + "\n",
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert "buy_stored request=1" in result.stdout
-        assert "cancel_buy_success request=1" in result.stdout
-
-        # Checks: the bot closed its session and returned all reserved cash.
-        network.login_after_disconnect(human, 3001)
-        network.send_message(human, network.make_order_message(network.BUY_COMMAND, 50, 1, 1000))
-        network.check_reply(
-            human, network.make_order_message(network.BUY_STORED_CODE, 50, 1, 1000)
-        )
 
 
 def test_terminal_eof_and_help_work_while_socket_reads_are_pending():
@@ -209,7 +175,7 @@ def test_client_delivers_trade_sequences_without_imposing_a_gap_policy():
         with terminal("trade_sequences") as (process, log):
             # Setup: trade reception does not require account authentication.
             send(process, "trades")
-            wait_for(process, log, "Queued trades")
+            wait_for(process, log, "Trades on")
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as publisher:
                 publisher.setsockopt(
                     socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton("127.0.0.1")
@@ -217,7 +183,6 @@ def test_client_delivers_trade_sequences_without_imposing_a_gap_policy():
                 publisher.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
                 destination = ("239.255.0.1", 9001)
                 # Trusted participants send valid frames. Sequence interpretation is user policy.
-                time.sleep(0.05)
                 for tag, sequence in [
                     (network.BUY_FILLED_CODE, 4294967294),
                     (network.SELL_FILLED_CODE, 4294967295),
@@ -231,21 +196,6 @@ def test_client_delivers_trade_sequences_without_imposing_a_gap_policy():
             assert "[sequence discontinuity]" not in output
             assert "Trade 2 price=100 quantity=1" in output
 
-def test_standalone_trade_receiver_accepts_both_fill_tags():
-    log_path = network.OUTPUT_DIRECTORY / "standalone_receiver.log"
-    with log_path.open("w", encoding="utf-8") as log:
-        receiver = subprocess.Popen([str(executable("trade_receiver"))], stdout=log, stderr=subprocess.STDOUT)
-        try:
-            wait_for(receiver, log_path, "Listening on")
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as publisher:
-                publisher.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton("127.0.0.1"))
-                publisher.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
-                for sequence, tag in enumerate([network.BUY_FILLED_CODE, network.SELL_FILLED_CODE]):
-                    publisher.sendto(network.make_order_message(tag, sequence, 100, 2), ("239.255.0.1", 9001))
-                    wait_for(receiver, log_path, f"Trade {sequence}: price=100 cents quantity=2")
-        finally:
-            network.stop_server(receiver)
-
 
 if __name__ == "__main__":
     raise SystemExit(
@@ -253,11 +203,9 @@ if __name__ == "__main__":
             [
                 test_terminal_authentication_deposits_orders_cancellations_and_validation,
                 test_two_terminals_receive_unsolicited_fills_and_multicast_trades,
-                test_example_bot_logs_in_places_and_cancels_using_the_shared_client,
                 test_terminal_eof_and_help_work_while_socket_reads_are_pending,
                 test_terminal_help_and_quit_work_after_server_disconnect,
                 test_client_delivers_trade_sequences_without_imposing_a_gap_policy,
-                test_standalone_trade_receiver_accepts_both_fill_tags,
             ]
         )
     )

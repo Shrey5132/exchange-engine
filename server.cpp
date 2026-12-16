@@ -63,7 +63,7 @@ constexpr std::uint32_t L1_SELL_BITMAP_SIZE = (MAX_SELL_PRICE_LEVELS + 63) / 64;
 constexpr std::uint32_t L2_BUY_BITMAP_SIZE = (L1_BUY_BITMAP_SIZE + 63) / 64;
 constexpr std::uint32_t L2_SELL_BITMAP_SIZE = (L1_SELL_BITMAP_SIZE + 63) / 64;
 
-constexpr std::uint32_t MAX_WRITE_BUFFERS = 100;
+constexpr std::uint32_t MAX_WRITE_BUFFERS = 1000;
 constexpr std::uint32_t MAX_ANNOUNCE_BUFFERS = 1000;
 
 constexpr std::uint8_t INVALID_COMMAND_CODE = 0;

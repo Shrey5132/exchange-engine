@@ -11,6 +11,8 @@ import random
 import socket
 import sys
 
+sys.dont_write_bytecode = True
+
 import reference_model
 import test_network_support as network
 
@@ -825,7 +827,7 @@ def test_repeated_partial_message_disconnects_do_not_leak_sessions():
         partial_login = network.make_login_request(user_id=301)[:7]
 
         # Operation: connect, confirm acceptance, send an incomplete frame, reset.
-        for connection_number in range(400):
+        for connection_number in range(1100):
             client = network.connect_client()
             network.send_message(client, network.make_order_message(255))
             network.check_reply(client, network.reply_to(network.make_order_message(255), network.INVALID_COMMAND_CODE))
@@ -848,7 +850,7 @@ def test_repeated_disconnects_with_deposit_replies_pending_do_not_leak_sessions(
 
         # Operation: reset without reading the deposit reply. Depending on timing,
         # the server may see the reset before or after applying that deposit.
-        for connection_number in range(400):
+        for connection_number in range(1100):
             client = network.connect_client()
             network.login_after_disconnect(client, user_id=301)
             network.send_message(client, network.make_cash_deposit_request(amount=1))
@@ -869,14 +871,14 @@ def test_repeated_tcp_shutdowns_do_not_leak_sessions():
         network.disconnect_client(first_client)
 
         # Operation and checks: verify EOF for every TCP shutdown.
-        for connection_number in range(300):
+        for connection_number in range(1100):
             client = network.connect_client()
             network.login_after_disconnect(client, user_id=301)
             client.shutdown(socket.SHUT_WR)
             assert client.recv(1) == b"", "TCP shutdown should produce EOF"
             network.disconnect_client(client)
 
-        # Checks: all three disconnect tests total 1,100 connection cycles.
+        # Each test exceeds the 1,000-session capacity on its own fresh server.
         final_client = network.connect_client()
         network.login_after_disconnect(final_client, user_id=301)
 
@@ -964,18 +966,18 @@ def test_32_clients_can_submit_orders_concurrently():
 
 def test_large_sweep_settles_even_when_the_buyer_is_disconnected():
     with network.running_server("outgoing_queue_limit"):
-        # Setup: 120 one-share asks across four sellers. Splitting among sellers
-        # keeps each seller's 30 fills below the 100-message outgoing queue limit.
+        # Setup: 1200 one-share asks across four sellers. Splitting among sellers
+        # keeps each seller's 300 fills below the 1,000-message outgoing queue limit.
         buyer = network.connect_client()
         network.register_and_login(buyer, user_id=800)
-        network.deposit_cash(buyer, amount=12000)
+        network.deposit_cash(buyer, amount=120000)
         sellers = []
         for seller_idx in range(4):
             seller = network.connect_client()
             network.register_and_login(seller, user_id=810 + seller_idx)
-            network.deposit_shares(seller, amount=30)
+            network.deposit_shares(seller, amount=300)
             sellers.append(seller)
-            for request_id in range(1, 31):
+            for request_id in range(1, 301):
                 network.send_message(
                     seller,
                     network.make_order_message(
@@ -987,11 +989,11 @@ def test_large_sweep_settles_even_when_the_buyer_is_disconnected():
                     network.make_order_message(network.SELL_STORED_CODE, request_id, 100, 1),
                 )
 
-        # Operation: one buy produces 120 fill replies before write callbacks run.
+        # Operation: one buy produces 1200 fill replies before write callbacks run.
         network.send_message(
             buyer,
             network.make_order_message(
-                network.BUY_COMMAND, request_id=9000, price=100, quantity=120
+                network.BUY_COMMAND, request_id=9000, price=100, quantity=1200
             ),
         )
 
@@ -1003,12 +1005,12 @@ def test_large_sweep_settles_even_when_the_buyer_is_disconnected():
             pass  # Either EOF or TCP reset is acceptable for this forced close.
         network.disconnect_client(buyer)
         for seller in sellers:
-            for request_id in range(1, 31):
+            for request_id in range(1, 301):
                 network.check_reply(
                     seller, network.make_order_message(network.SELL_FILLED_CODE, request_id, 100, 1)
                 )
 
-        # Checks: after reconnect, the buyer has no cash and owns all 120 shares.
+        # Checks: after reconnect, the buyer has no cash and owns all 1200 shares.
         buyer = network.connect_client()
         network.login_after_disconnect(buyer, user_id=800)
         network.send_message(
@@ -1022,13 +1024,13 @@ def test_large_sweep_settles_even_when_the_buyer_is_disconnected():
         network.send_message(
             buyer,
             network.make_order_message(
-                network.SELL_COMMAND, request_id=9002, price=100, quantity=120
+                network.SELL_COMMAND, request_id=9002, price=100, quantity=1200
             ),
         )
         network.check_reply(
             buyer,
             network.make_order_message(
-                network.SELL_STORED_CODE, request_id=9002, price=100, quantity=120
+                network.SELL_STORED_CODE, request_id=9002, price=100, quantity=1200
             ),
         )
         network.send_message(
@@ -1037,7 +1039,7 @@ def test_large_sweep_settles_even_when_the_buyer_is_disconnected():
         network.check_reply(
             buyer,
             network.make_order_message(
-                network.CANCEL_SELL_SUCCESS_CODE, request_id=9002, price=100, quantity=120
+                network.CANCEL_SELL_SUCCESS_CODE, request_id=9002, price=100, quantity=1200
             ),
         )
 

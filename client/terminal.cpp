@@ -44,6 +44,8 @@ std::uint64_t number(const std::string& text, std::uint64_t maximum) {
 void execute(const std::vector<std::string>& words) {
     try {
         const std::string& command = words[0];
+        if (command != "trades" && !active)
+            throw std::runtime_error("TCP connection is closed; restart the terminal to reconnect");
         const auto u32_max = std::numeric_limits<std::uint32_t>::max();
         const auto u64_max = std::numeric_limits<std::uint64_t>::max();
         if ((command == "register" || command == "login") && words.size() == 3) {
@@ -64,6 +66,7 @@ void execute(const std::vector<std::string>& words) {
             auto quantity = static_cast<std::uint32_t>(number(words[3], u32_max));
             if (command == "buy") buy(id, price, quantity);
             else sell(id, price, quantity);
+            if (!active) throw std::runtime_error("TCP connection closed while queuing the request");
             print_line("Queued " + command + " request " + std::to_string(id));
             return;
         } else if (command == "cancel" && words.size() == 3) {
@@ -72,184 +75,90 @@ void execute(const std::vector<std::string>& words) {
             else if (words[1] == "sell") cancel_sell(id);
             else throw std::invalid_argument("Use cancel buy or cancel sell");
         } else if (command == "trades" && words.size() == 1) {
-            open_market();
+            asio::dispatch(market_io, [] {
+                open_market();
+                print_line(market_active ? "Trades on" : "Market is closing; retry trades");
+            });
+            return;
         } else if (command == "trades" && words.size() == 2 && words[1] == "off") {
-            close_market();
+            asio::dispatch(market_io, [] { close_market(); print_line("Trades off"); });
+            return;
         } else {
             throw std::invalid_argument("Unknown command or arguments; use help");
         }
+        if (!active) throw std::runtime_error("TCP connection closed while queuing the request");
         print_line("Queued " + command);
     } catch (const std::exception& error) {
         print_line(std::string("Error: ") + error.what());
     }
 }
 
-// The terminal decides how to display decoded client events.
-void print_order_reply(const std::string& name, std::uint32_t request_id,
-                       std::uint32_t price, std::uint32_t quantity) {
+// Decoding belongs to this application; the transport passes the original frame.
+void print_reply(const std::string& name, Message& msg) {
     std::ostringstream output;
-    output << "Reply " << name << " request=" << request_id
-           << " price=" << price << " quantity=" << quantity;
+    output << "Reply " << name;
+    if ((msg[0] >= 1 && msg[0] <= 8) || (msg[0] >= 11 && msg[0] <= 14)) {
+        std::uint64_t value;
+        std::memcpy(&value, msg.data() + 8, 8);
+        output << (msg[0] <= 8 ? " user_id=" : " amount=") << value;
+    } else if (msg[0] >= 15) {
+        std::uint32_t request_id, price, quantity;
+        std::memcpy(&request_id, msg.data() + 4, 4);
+        output << " request=" << request_id;
+        if (msg[0] <= 33 || msg[0] == 36) {
+            std::memcpy(&price, msg.data() + 8, 4);
+            std::memcpy(&quantity, msg.data() + 12, 4);
+            output << " price=" << price << " quantity=" << quantity;
+        }
+    }
     print_line(output.str());
 }
 
-void handle_invalid_command(Message&) {
-    print_line("Reply invalid_command");
-}
+void handle_invalid_command_msg(Message& msg) { print_reply("invalid_command", msg); }
+void handle_open_account_success_msg(Message& msg) { print_reply("open_account_success", msg); }
+void handle_open_account_failure_msg(Message& msg) { print_reply("open_account_failure", msg); }
+void handle_open_account_server_error_msg(Message& msg) { print_reply("open_account_server_error", msg); }
+void handle_login_success_msg(Message& msg) { print_reply("login_success", msg); }
+void handle_login_user_already_logged_in_failure_msg(Message& msg) { print_reply("login_user_already_logged_in_failure", msg); }
+void handle_login_user_not_found_failure_msg(Message& msg) { print_reply("login_user_not_found_failure", msg); }
+void handle_login_incorrect_password_failure_msg(Message& msg) { print_reply("login_incorrect_password_failure", msg); }
+void handle_login_user_already_logged_in_elsewhere_failure_msg(Message& msg) { print_reply("login_user_already_logged_in_elsewhere_failure", msg); }
+void handle_logout_success_msg(Message& msg) { print_reply("logout_success", msg); }
+void handle_logout_failure_msg(Message& msg) { print_reply("logout_failure", msg); }
+void handle_deposit_cash_success_msg(Message& msg) { print_reply("deposit_cash_success", msg); }
+void handle_deposit_cash_failure_msg(Message& msg) { print_reply("deposit_cash_failure", msg); }
+void handle_deposit_shares_success_msg(Message& msg) { print_reply("deposit_shares_success", msg); }
+void handle_deposit_shares_failure_msg(Message& msg) { print_reply("deposit_shares_failure", msg); }
+void handle_buy_not_logged_in_msg(Message& msg) { print_reply("buy_not_logged_in", msg); }
+void handle_buy_invalid_price_msg(Message& msg) { print_reply("buy_invalid_price", msg); }
+void handle_buy_invalid_quantity_msg(Message& msg) { print_reply("buy_invalid_quantity", msg); }
+void handle_buy_insufficient_funds_msg(Message& msg) { print_reply("buy_insufficient_funds", msg); }
+void handle_buy_invalid_request_id_msg(Message& msg) { print_reply("buy_invalid_request_id", msg); }
+void handle_buy_rejected_msg(Message& msg) { print_reply("buy_rejected", msg); }
+void handle_buy_filled_msg(Message& msg) { print_reply("buy_filled", msg); }
+void handle_buy_server_error_msg(Message& msg) { print_reply("buy_server_error", msg); }
+void handle_buy_stored_msg(Message& msg) { print_reply("buy_stored", msg); }
+void handle_sell_not_logged_in_msg(Message& msg) { print_reply("sell_not_logged_in", msg); }
+void handle_sell_invalid_price_msg(Message& msg) { print_reply("sell_invalid_price", msg); }
+void handle_sell_invalid_quantity_msg(Message& msg) { print_reply("sell_invalid_quantity", msg); }
+void handle_sell_insufficient_shares_msg(Message& msg) { print_reply("sell_insufficient_shares", msg); }
+void handle_sell_invalid_request_id_msg(Message& msg) { print_reply("sell_invalid_request_id", msg); }
+void handle_sell_rejected_msg(Message& msg) { print_reply("sell_rejected", msg); }
+void handle_sell_filled_msg(Message& msg) { print_reply("sell_filled", msg); }
+void handle_sell_server_error_msg(Message& msg) { print_reply("sell_server_error", msg); }
+void handle_sell_stored_msg(Message& msg) { print_reply("sell_stored", msg); }
+void handle_cancel_buy_success_msg(Message& msg) { print_reply("cancel_buy_success", msg); }
+void handle_cancel_buy_not_logged_in_failure_msg(Message& msg) { print_reply("cancel_buy_not_logged_in_failure", msg); }
+void handle_cancel_buy_invalid_request_id_failure_msg(Message& msg) { print_reply("cancel_buy_invalid_request_id_failure", msg); }
+void handle_cancel_sell_success_msg(Message& msg) { print_reply("cancel_sell_success", msg); }
+void handle_cancel_sell_not_logged_in_failure_msg(Message& msg) { print_reply("cancel_sell_not_logged_in_failure", msg); }
+void handle_cancel_sell_invalid_request_id_failure_msg(Message& msg) { print_reply("cancel_sell_invalid_request_id_failure", msg); }
 
-void handle_open_account_success(std::uint64_t user_id) {
-    print_line("Reply open_account_success user_id=" + std::to_string(user_id));
-}
-
-void handle_open_account_failure(std::uint64_t user_id) {
-    print_line("Reply open_account_failure user_id=" + std::to_string(user_id));
-}
-
-void handle_open_account_server_error(std::uint64_t user_id) {
-    print_line("Reply open_account_server_error user_id=" + std::to_string(user_id));
-}
-
-void handle_login_success(std::uint64_t user_id) {
-    print_line("Reply login_success user_id=" + std::to_string(user_id));
-}
-
-void handle_login_user_already_logged_in_failure(std::uint64_t user_id) {
-    print_line("Reply login_user_already_logged_in_failure user_id=" + std::to_string(user_id));
-}
-
-void handle_login_user_not_found_failure(std::uint64_t user_id) {
-    print_line("Reply login_user_not_found_failure user_id=" + std::to_string(user_id));
-}
-
-void handle_login_incorrect_password_failure(std::uint64_t user_id) {
-    print_line("Reply login_incorrect_password_failure user_id=" + std::to_string(user_id));
-}
-
-void handle_login_user_already_logged_in_elsewhere_failure(std::uint64_t user_id) {
-    print_line("Reply login_user_already_logged_in_elsewhere_failure user_id=" + std::to_string(user_id));
-}
-
-void handle_logout_success() {
-    print_line("Reply logout_success");
-}
-
-void handle_logout_failure() {
-    print_line("Reply logout_failure");
-}
-
-void handle_deposit_cash_success(std::uint64_t amount) {
-    print_line("Reply deposit_cash_success amount=" + std::to_string(amount));
-}
-
-void handle_deposit_cash_failure(std::uint64_t amount) {
-    print_line("Reply deposit_cash_failure amount=" + std::to_string(amount));
-}
-
-void handle_deposit_shares_success(std::uint64_t amount) {
-    print_line("Reply deposit_shares_success amount=" + std::to_string(amount));
-}
-
-void handle_deposit_shares_failure(std::uint64_t amount) {
-    print_line("Reply deposit_shares_failure amount=" + std::to_string(amount));
-}
-
-void handle_buy_not_logged_in(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("buy_not_logged_in", request_id, price, quantity);
-}
-
-void handle_buy_invalid_price(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("buy_invalid_price", request_id, price, quantity);
-}
-
-void handle_buy_invalid_quantity(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("buy_invalid_quantity", request_id, price, quantity);
-}
-
-void handle_buy_insufficient_funds(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("buy_insufficient_funds", request_id, price, quantity);
-}
-
-void handle_buy_invalid_request_id(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("buy_invalid_request_id", request_id, price, quantity);
-}
-
-void handle_buy_rejected(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("buy_rejected", request_id, price, quantity);
-}
-
-void handle_buy_filled(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("buy_filled", request_id, price, quantity);
-}
-
-void handle_buy_server_error(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("buy_server_error", request_id, price, quantity);
-}
-
-void handle_buy_stored(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("buy_stored", request_id, price, quantity);
-}
-
-void handle_sell_not_logged_in(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("sell_not_logged_in", request_id, price, quantity);
-}
-
-void handle_sell_invalid_price(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("sell_invalid_price", request_id, price, quantity);
-}
-
-void handle_sell_invalid_quantity(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("sell_invalid_quantity", request_id, price, quantity);
-}
-
-void handle_sell_insufficient_shares(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("sell_insufficient_shares", request_id, price, quantity);
-}
-
-void handle_sell_invalid_request_id(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("sell_invalid_request_id", request_id, price, quantity);
-}
-
-void handle_sell_rejected(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("sell_rejected", request_id, price, quantity);
-}
-
-void handle_sell_filled(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("sell_filled", request_id, price, quantity);
-}
-
-void handle_sell_server_error(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("sell_server_error", request_id, price, quantity);
-}
-
-void handle_sell_stored(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("sell_stored", request_id, price, quantity);
-}
-
-void handle_cancel_buy_success(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("cancel_buy_success", request_id, price, quantity);
-}
-
-void handle_cancel_buy_not_logged_in_failure(std::uint32_t request_id) {
-    print_line("Reply cancel_buy_not_logged_in_failure request=" + std::to_string(request_id));
-}
-
-void handle_cancel_buy_invalid_request_id_failure(std::uint32_t request_id) {
-    print_line("Reply cancel_buy_invalid_request_id_failure request=" + std::to_string(request_id));
-}
-
-void handle_cancel_sell_success(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("cancel_sell_success", request_id, price, quantity);
-}
-
-void handle_cancel_sell_not_logged_in_failure(std::uint32_t request_id) {
-    print_line("Reply cancel_sell_not_logged_in_failure request=" + std::to_string(request_id));
-}
-
-void handle_cancel_sell_invalid_request_id_failure(std::uint32_t request_id) {
-    print_line("Reply cancel_sell_invalid_request_id_failure request=" + std::to_string(request_id));
-}
-
-void handle_trade(std::uint32_t sequence, std::uint32_t price, std::uint32_t quantity) {
+void handle_market_msg(Message& msg) {
+    std::uint32_t sequence, price, quantity;
+    std::memcpy(&sequence, msg.data() + 4, 4);
+    std::memcpy(&price, msg.data() + 8, 4);
+    std::memcpy(&quantity, msg.data() + 12, 4);
     std::ostringstream output;
     output << "Trade " << sequence << " price=" << price << " quantity=" << quantity;
     print_line(output.str());
@@ -263,12 +172,8 @@ int main(int argc, char* argv[]) {
     try {
         auto port = argc == 3 ? number(argv[2], 65535) : 9000;
         if (port == 0) throw std::invalid_argument("Port must be positive");
-        if (argc >= 2) {
-            asio::ip::make_address(argv[1]);
-            IP_ADDRESS = argv[1];
-        }
-        PORT = static_cast<std::uint32_t>(port);
-        server_endpoint = tcp::endpoint(asio::ip::make_address(IP_ADDRESS), PORT);
+        server_endpoint = tcp::endpoint(asio::ip::make_address(argc >= 2 ? argv[1] : IP_ADDRESS),
+                                        static_cast<std::uint16_t>(port));
         auto work = asio::make_work_guard(io);
         auto market_work = asio::make_work_guard(market_io);
         open_session();
@@ -278,12 +183,14 @@ int main(int argc, char* argv[]) {
         });
         std::thread network_thread([] { io.run(); });
         std::thread market_thread([] {
-            try {
-                market_io.run();
-            } catch (const std::exception& error) {
-                print_line(std::string("Market error: ") + error.what());
-                close_market();
-                market_io.run();
+            for (;;) {
+                try {
+                    market_io.run();
+                    break;
+                } catch (const std::exception& error) {
+                    print_line(std::string("Market error: ") + error.what());
+                    close_market();
+                }
             }
         });
         // The terminal owns stdin. Only posted work and callbacks access the global client state.
