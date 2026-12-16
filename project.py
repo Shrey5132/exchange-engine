@@ -7,6 +7,10 @@ The operating-system setup functions are intentionally separate and explicit.
 
 import argparse
 import ast
+import csv
+from datetime import datetime, timezone
+import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -14,9 +18,11 @@ import re
 import shlex
 import shutil
 import socket
+import statistics
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -604,6 +610,116 @@ def test_project(arguments, build_directory):
     run_command(command)
 
 
+def benchmark_snapshot():
+    """Capture inexpensive environment details outside the timed process."""
+    details = {"platform": platform.platform(), "architecture": platform.machine(), "cpu": platform.processor(),
+               "logical_cpus": os.cpu_count()}
+    if hasattr(os, "getloadavg"):
+        details["load_average"] = os.getloadavg()
+    if platform.system() == "Darwin":
+        for name, command in {
+            "cpu": ["sysctl", "-n", "machdep.cpu.brand_string"],
+            "memory_bytes": ["sysctl", "-n", "hw.memsize"],
+            "power": ["pmset", "-g", "batt"],
+            "thermal": ["pmset", "-g", "therm"],
+            "power_settings": ["pmset", "-g", "custom"],
+            "swap": ["sysctl", "vm.swapusage"],
+        }.items():
+            result = subprocess.run(command, capture_output=True, text=True)
+            details[name] = result.stdout.strip() if result.returncode == 0 else "unavailable"
+    return details
+
+
+def benchmark_project(arguments, build_directory):
+    if arguments.samples < 1 or arguments.warmup < 0 or arguments.repetitions < 1:
+        raise SetupError("Samples/repetitions must be positive and warmup must be nonnegative.")
+    if arguments.settle_seconds < 0:
+        raise SetupError("--settle-seconds must be nonnegative.")
+    if arguments.sanitize and not (arguments.verify or arguments.list):
+        raise SetupError("Use a normal Release build for timings; --verify supports sanitizers.")
+    check_server_port_is_available()
+    if not (build_directory / "CMakeCache.txt").is_file():
+        raise SetupError("Run project.py setup before benchmarking.")
+    sources = ["server.cpp", "benchmarks/handler_latency.cpp", "project.py", "CMakeLists.txt"]
+    hashes = {name: hashlib.sha256((PROJECT_ROOT / name).read_bytes()).hexdigest() for name in sources}
+    # Regenerate cached build files so an older checkout also discovers this new target.
+    run_command(["cmake", "-S", PROJECT_ROOT, "-B", build_directory])
+    build_project(arguments, build_directory, target="handler_latency")
+    command = [executable_path(build_directory, "handler_latency", arguments.sanitize)]
+    if arguments.case:
+        command.extend(["--case", arguments.case])
+    if arguments.list or arguments.verify:
+        command.append("--list" if arguments.list else "--verify")
+        run_command(command)
+        return
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    output_directory = (resolve_project_path(arguments.output_dir) if arguments.output_dir
+                        else build_directory / "benchmark-results" / stamp)
+    output_directory.mkdir(parents=True, exist_ok=False)
+    csv_path = output_directory / "samples-summary.csv"
+    command.extend(["--samples", str(arguments.samples), "--warmup", str(arguments.warmup),
+                    "--repetitions", str(arguments.repetitions), "--output", csv_path])
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=PROJECT_ROOT,
+                            capture_output=True, text=True)
+    changes = subprocess.run(["git", "status", "--porcelain"], cwd=PROJECT_ROOT,
+                             capture_output=True, text=True)
+    cache = (build_directory / "CMakeCache.txt").read_text(encoding="utf-8")
+    build_settings = {}
+    for line in cache.splitlines():
+        if re.match(r"^(CMAKE_BUILD_TYPE|CMAKE_CXX_COMPILER|CMAKE_CXX_FLAGS\w*|CMAKE_OSX_ARCHITECTURES|CMAKE_GENERATOR|Boost_DIR|ENABLE_SANITIZERS):", line):
+            key, value = line.split("=", 1)
+            build_settings[key.split(":")[0]] = value
+    compiler = build_settings.get("CMAKE_CXX_COMPILER")
+    if compiler:
+        version_command = [compiler] if platform.system() == "Windows" else [compiler, "--version"]
+        version = subprocess.run(version_command, capture_output=True, text=True)
+        build_settings["compiler_version"] = (version.stdout + version.stderr).strip()
+    metadata = {
+        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "status": "running", "commit": commit.stdout.strip(),
+        "working_tree": changes.stdout.splitlines(), "source_sha256": hashes,
+        "samples_per_case_per_run": arguments.samples, "warmup_per_case_per_run": arguments.warmup,
+        "repetitions": arguments.repetitions, "case": arguments.case,
+        "settle_seconds": arguments.settle_seconds, "configuration": "Release", "build": build_settings,
+        "environment_before": benchmark_snapshot(),
+        "measurement": "steady_clock elapsed time around handle_msg; includes TCP/UDP initiation, excludes completion",
+        "workload": "warm isolated operations; both participants connected; output queues empty at every sample",
+    }
+    metadata_path = output_directory / "metadata.json"
+    metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    print(f"\nSettling for {arguments.settle_seconds:g}s after compilation. Results: {output_directory}", flush=True)
+    time.sleep(arguments.settle_seconds)
+    try:
+        run_command(command)
+        for name in sources:
+            if hashlib.sha256((PROJECT_ROOT / name).read_bytes()).hexdigest() != hashes[name]:
+                raise SetupError("Benchmark/server source changed during the run; discard these measurements.")
+        metadata["status"] = "success"
+    finally:
+        if metadata["status"] == "running":
+            metadata["status"] = "failed_or_interrupted"
+        metadata["finished_utc"] = datetime.now(timezone.utc).isoformat()
+        metadata["environment_after"] = benchmark_snapshot()
+        metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+
+    with csv_path.open(newline="", encoding="utf-8") as file:
+        rows = list(csv.DictReader(file))
+    cases = sorted({row["case"] for row in rows if row["case"] != "clock_pair"})
+    report = ["# Handler latency results", "",
+              "Nanoseconds. Values are medians of each run's p50/p99, not pooled percentiles.",
+              "See samples-summary.csv for every run and metadata.json for the environment.", "",
+              "| Case | p50 ns | p99 ns | p50 range across runs (ns) |", "| --- | ---: | ---: | ---: |"]
+    for case in cases:
+        selected = [row for row in rows if row["case"] == case]
+        medians = [float(row["p50_ns"]) for row in selected]
+        tails = [float(row["p99_ns"]) for row in selected]
+        report.append(f"| {case} | {statistics.median(medians):.0f} | {statistics.median(tails):.0f} | "
+                      f"{min(medians):.0f}–{max(medians):.0f} |")
+    (output_directory / "results.md").write_text("\n".join(report) + "\n", encoding="utf-8")
+    print(f"\nSaved results: {output_directory / 'results.md'}", flush=True)
+
+
 def parse_arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -621,13 +737,22 @@ def parse_arguments():
     )
     terminal.add_argument("--host", default="127.0.0.1")
     terminal.add_argument("--port", type=int, default=9000)
+    benchmark = commands.add_parser("benchmark", help="Measure isolated server handler latency")
+    benchmark.add_argument("--case", help="Run one named workload")
+    benchmark.add_argument("--list", action="store_true", help="List available workloads")
+    benchmark.add_argument("--verify", action="store_true", help="Check workloads without reporting timings")
+    benchmark.add_argument("--samples", type=int, default=10000)
+    benchmark.add_argument("--warmup", type=int, default=1000)
+    benchmark.add_argument("--repetitions", type=int, default=3)
+    benchmark.add_argument("--settle-seconds", type=float, default=5)
+    benchmark.add_argument("--output-dir", type=Path, help="New directory for CSV, metadata and Markdown results")
     test = commands.add_parser("test", help="List or run all tests, one suite, or one named case")
     test.add_argument("suite", nargs="?", choices=list(TEST_FILES))
     test.add_argument("--case", help="Run just this function from the selected suite")
     test.add_argument(
         "--list", action="store_true", help="List named cases without building or running anything"
     )
-    for command in [setup, build, run, terminal, test]:
+    for command in [setup, build, run, terminal, test, benchmark]:
         command.add_argument(
             "--sanitize",
             action="store_true",
@@ -706,6 +831,8 @@ def main():
         )
     elif arguments.command == "test":
         test_project(arguments, build_directory)
+    elif arguments.command == "benchmark":
+        benchmark_project(arguments, build_directory)
 
 
 if __name__ == "__main__":

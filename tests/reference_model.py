@@ -51,15 +51,18 @@ def handle_buy_msg(state, buyer_idx, request_id, price, quantity):
     cost = price * quantity
 
     # Validate before reserving any cash or changing resting orders.
-    if (
-        price <= 0
-        or price >= 100000
-        or quantity == 0
-        or buyer.balance < cost
-        or order_key in state.buy_orders
-    ):
+    failure = None
+    if price <= 0 or price >= 100000:
+        failure = network.BUY_INVALID_PRICE_CODE
+    elif quantity == 0:
+        failure = network.BUY_INVALID_QUANTITY_CODE
+    elif buyer.balance < cost:
+        failure = network.BUY_INSUFFICIENT_FUNDS_CODE
+    elif order_key in state.buy_orders:
+        failure = network.BUY_INVALID_REQUEST_ID_CODE
+    if failure is not None:
         expected_replies[buyer_idx].append(
-            network.make_order_message(network.FAILURE_CODE, request_id, price, quantity)
+            network.make_order_message(failure, request_id, price, quantity)
         )
         return expected_replies
 
@@ -73,7 +76,7 @@ def handle_buy_msg(state, buyer_idx, request_id, price, quantity):
             buyer.balance += price * remaining_quantity
             expected_replies[buyer_idx].append(
                 network.make_order_message(
-                    network.REJECT_BUY_CODE, request_id, price, remaining_quantity
+                    network.BUY_REJECTED_CODE, request_id, price, remaining_quantity
                 )
             )
             return expected_replies
@@ -90,12 +93,12 @@ def handle_buy_msg(state, buyer_idx, request_id, price, quantity):
 
         expected_replies[buyer_idx].append(
             network.make_order_message(
-                network.FILL_BUY_CODE, request_id, execution_price, fill_quantity
+                network.BUY_FILLED_CODE, request_id, execution_price, fill_quantity
             )
         )
         expected_replies[seller_idx].append(
             network.make_order_message(
-                network.FILL_SELL_CODE, resting_sell.request_id, execution_price, fill_quantity
+                network.SELL_FILLED_CODE, resting_sell.request_id, execution_price, fill_quantity
             )
         )
         if resting_sell.quantity == 0:
@@ -109,7 +112,7 @@ def handle_buy_msg(state, buyer_idx, request_id, price, quantity):
     )
     expected_replies[buyer_idx].append(
         network.make_order_message(
-            network.BUY_ORDER_IN_BOOK_CODE, request_id, price, remaining_quantity
+            network.BUY_STORED_CODE, request_id, price, remaining_quantity
         )
     )
     return expected_replies
@@ -120,15 +123,18 @@ def handle_sell_msg(state, seller_idx, request_id, price, quantity):
     seller = state.accounts[seller_idx]
     order_key = (seller_idx, request_id)
 
-    if (
-        price <= 0
-        or price >= 100000
-        or quantity == 0
-        or seller.shares < quantity
-        or order_key in state.sell_orders
-    ):
+    failure = None
+    if price <= 0 or price >= 100000:
+        failure = network.SELL_INVALID_PRICE_CODE
+    elif quantity == 0:
+        failure = network.SELL_INVALID_QUANTITY_CODE
+    elif seller.shares < quantity:
+        failure = network.SELL_INSUFFICIENT_SHARES_CODE
+    elif order_key in state.sell_orders:
+        failure = network.SELL_INVALID_REQUEST_ID_CODE
+    if failure is not None:
         expected_replies[seller_idx].append(
-            network.make_order_message(network.FAILURE_CODE, request_id, price, quantity)
+            network.make_order_message(failure, request_id, price, quantity)
         )
         return expected_replies
 
@@ -142,7 +148,7 @@ def handle_sell_msg(state, seller_idx, request_id, price, quantity):
             seller.shares += remaining_quantity
             expected_replies[seller_idx].append(
                 network.make_order_message(
-                    network.REJECT_SELL_CODE, request_id, price, remaining_quantity
+                    network.SELL_REJECTED_CODE, request_id, price, remaining_quantity
                 )
             )
             return expected_replies
@@ -158,12 +164,12 @@ def handle_sell_msg(state, seller_idx, request_id, price, quantity):
 
         expected_replies[seller_idx].append(
             network.make_order_message(
-                network.FILL_SELL_CODE, request_id, execution_price, fill_quantity
+                network.SELL_FILLED_CODE, request_id, execution_price, fill_quantity
             )
         )
         expected_replies[buyer_idx].append(
             network.make_order_message(
-                network.FILL_BUY_CODE, resting_buy.request_id, execution_price, fill_quantity
+                network.BUY_FILLED_CODE, resting_buy.request_id, execution_price, fill_quantity
             )
         )
         if resting_buy.quantity == 0:
@@ -177,7 +183,7 @@ def handle_sell_msg(state, seller_idx, request_id, price, quantity):
     )
     expected_replies[seller_idx].append(
         network.make_order_message(
-            network.SELL_ORDER_IN_BOOK_CODE, request_id, price, remaining_quantity
+            network.SELL_STORED_CODE, request_id, price, remaining_quantity
         )
     )
     return expected_replies
@@ -188,7 +194,7 @@ def handle_cancel_buy_msg(state, account_idx, request_id):
     order_key = (account_idx, request_id)
     if order_key not in state.buy_orders:
         expected_replies[account_idx].append(
-            network.make_order_message(network.CANCEL_BUY_FAILURE_CODE, request_id)
+            network.make_order_message(network.CANCEL_BUY_INVALID_REQUEST_ID_FAILURE_CODE, request_id)
         )
         return expected_replies
 
@@ -207,7 +213,7 @@ def handle_cancel_sell_msg(state, account_idx, request_id):
     order_key = (account_idx, request_id)
     if order_key not in state.sell_orders:
         expected_replies[account_idx].append(
-            network.make_order_message(network.CANCEL_SELL_FAILURE_CODE, request_id)
+            network.make_order_message(network.CANCEL_SELL_INVALID_REQUEST_ID_FAILURE_CODE, request_id)
         )
         return expected_replies
 

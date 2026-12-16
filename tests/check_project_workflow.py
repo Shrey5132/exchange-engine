@@ -139,7 +139,7 @@ def check_server_launch(options, build_directory):
                     chunk = client.recv(16 - len(reply))
                     assert chunk, "Server closed before replying"
                     reply += chunk
-                assert reply == bytes([1]) + bytes(15), "Expected invalid-command failure"
+                assert reply == bytes(16), "Expected invalid-command failure"
 
             # The client target may be rebuilt while the server is running,
             # including on Windows where rebuilding server.exe would fail.

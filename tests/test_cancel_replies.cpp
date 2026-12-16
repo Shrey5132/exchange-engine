@@ -18,9 +18,9 @@ void test_cancel_partially_filled_buy_returns_remaining_assets_and_descriptive_r
     place_buy_order(alice, request_id, price, 7);
     place_sell_order(bob, 456, price, 2);
     finish_outgoing_writes();
-    check_reply_type(alice, BUY_ORDER_IN_BOOK_CODE);
-    check_reply_type(alice, FILL_BUY_CODE);
-    check_reply_type(bob, FILL_SELL_CODE);
+    check_reply_type(alice, BUY_STORED_CODE);
+    check_reply_type(alice, BUY_FILLED_CODE);
+    check_reply_type(bob, SELL_FILLED_CODE);
 
     Message cancel_request = make_order_message(CANCEL_BUY_COMMAND, request_id, 999, 999);
     // Nonzero unused bytes let us verify that the reply really reuses this buffer.
@@ -56,7 +56,7 @@ void test_cancelling_the_same_buy_twice_does_not_refund_twice() {
     accounts[0].shares = 20;
     place_buy_order(0, 123, 100, 5);
     finish_outgoing_writes();
-    check_reply_type(0, BUY_ORDER_IN_BOOK_CODE);
+    check_reply_type(0, BUY_STORED_CODE);
     Message first_cancel = make_order_message(CANCEL_BUY_COMMAND, 123, 0, 0);
     handle_cancel_buy_msg(0, first_cancel);
     finish_outgoing_writes();
@@ -66,7 +66,7 @@ void test_cancelling_the_same_buy_twice_does_not_refund_twice() {
     Message repeated_cancel = make_order_message(CANCEL_BUY_COMMAND, 123, 11, 12);
     repeated_cancel[1] = 42;
     Message expected_reply = repeated_cancel;
-    expected_reply[0] = CANCEL_BUY_FAILURE_CODE;
+    expected_reply[0] = CANCEL_BUY_INVALID_REQUEST_ID_FAILURE_CODE;
 
     // Operation.
     handle_cancel_buy_msg(0, repeated_cancel);
@@ -90,12 +90,12 @@ void test_logged_out_client_cannot_cancel_a_buy() {
     Message logout_request{};
     handle_logout_msg(0, logout_request);
     finish_outgoing_writes();
-    check_reply_type(0, SUCCESS_CODE);
+    check_reply_type(0, LOGOUT_SUCCESS_CODE);
     Message cancel_request = make_order_message(CANCEL_BUY_COMMAND, 123, 11, 12);
     // Nonzero unused bytes let us verify that the reply really reuses this buffer.
     cancel_request[1] = 42;
     Message expected_reply = cancel_request;
-    expected_reply[0] = CANCEL_BUY_FAILURE_CODE;
+    expected_reply[0] = CANCEL_BUY_NOT_LOGGED_IN_FAILURE_CODE;
 
     // Operation.
     handle_cancel_buy_msg(0, cancel_request);
@@ -126,9 +126,9 @@ void test_cancel_partially_filled_sell_returns_remaining_assets_and_descriptive_
     place_sell_order(alice, request_id, price, 7);
     place_buy_order(bob, 456, price, 2);
     finish_outgoing_writes();
-    check_reply_type(alice, SELL_ORDER_IN_BOOK_CODE);
-    check_reply_type(alice, FILL_SELL_CODE);
-    check_reply_type(bob, FILL_BUY_CODE);
+    check_reply_type(alice, SELL_STORED_CODE);
+    check_reply_type(alice, SELL_FILLED_CODE);
+    check_reply_type(bob, BUY_FILLED_CODE);
 
     Message cancel_request = make_order_message(CANCEL_SELL_COMMAND, request_id, 999, 999);
     // Nonzero unused bytes let us verify that the reply really reuses this buffer.
@@ -164,7 +164,7 @@ void test_cancelling_the_same_sell_twice_does_not_refund_twice() {
     accounts[0].shares = 20;
     place_sell_order(0, 123, 100, 5);
     finish_outgoing_writes();
-    check_reply_type(0, SELL_ORDER_IN_BOOK_CODE);
+    check_reply_type(0, SELL_STORED_CODE);
     Message first_cancel = make_order_message(CANCEL_SELL_COMMAND, 123, 0, 0);
     handle_cancel_sell_msg(0, first_cancel);
     finish_outgoing_writes();
@@ -174,7 +174,7 @@ void test_cancelling_the_same_sell_twice_does_not_refund_twice() {
     Message repeated_cancel = make_order_message(CANCEL_SELL_COMMAND, 123, 11, 12);
     repeated_cancel[1] = 42;
     Message expected_reply = repeated_cancel;
-    expected_reply[0] = CANCEL_SELL_FAILURE_CODE;
+    expected_reply[0] = CANCEL_SELL_INVALID_REQUEST_ID_FAILURE_CODE;
 
     // Operation.
     handle_cancel_sell_msg(0, repeated_cancel);
@@ -198,12 +198,12 @@ void test_logged_out_client_cannot_cancel_a_sell() {
     Message logout_request{};
     handle_logout_msg(0, logout_request);
     finish_outgoing_writes();
-    check_reply_type(0, SUCCESS_CODE);
+    check_reply_type(0, LOGOUT_SUCCESS_CODE);
     Message cancel_request = make_order_message(CANCEL_SELL_COMMAND, 123, 11, 12);
     // Nonzero unused bytes let us verify that the reply really reuses this buffer.
     cancel_request[1] = 42;
     Message expected_reply = cancel_request;
-    expected_reply[0] = CANCEL_SELL_FAILURE_CODE;
+    expected_reply[0] = CANCEL_SELL_NOT_LOGGED_IN_FAILURE_CODE;
 
     // Operation.
     handle_cancel_sell_msg(0, cancel_request);

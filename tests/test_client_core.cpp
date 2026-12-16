@@ -72,26 +72,208 @@ Message order_message(std::uint8_t type, std::uint32_t id = 0,
     return expected;
 }
 
-// The application supplies the event handlers declared by the header.
+// Application handlers record decoded values for routing and transport checks.
 std::uint32_t replies_received = 0;
 std::array<std::uint32_t, 3> last_fill{};
 std::array<std::uint32_t, 3> last_trade{};
-void handle_success() {}
-void handle_failure() {}
-void handle_server_error() {}
-void handle_reject_buy(std::uint32_t, std::uint32_t, std::uint32_t) {}
-void handle_reject_sell(std::uint32_t, std::uint32_t, std::uint32_t) {}
-void handle_fill_buy(std::uint32_t id, std::uint32_t price, std::uint32_t quantity) {
-    last_fill = {id, price, quantity};
+std::array<std::uint64_t, 4> decoded{};
+Message invalid_command{};
+void handle_invalid_command(Message& msg) {
+    decoded = {0, 0, 0, 0};
+    invalid_command = msg;
+}
+void handle_open_account_success(std::uint64_t user_id) {
+    decoded = {1, 0, 0, 0};
+    decoded[1] = user_id;
+}
+void handle_open_account_failure(std::uint64_t user_id) {
+    decoded = {2, 0, 0, 0};
+    decoded[1] = user_id;
+}
+void handle_open_account_server_error(std::uint64_t user_id) {
+    decoded = {3, 0, 0, 0};
+    decoded[1] = user_id;
+}
+void handle_login_success(std::uint64_t user_id) {
+    decoded = {4, 0, 0, 0};
+    decoded[1] = user_id;
+}
+void handle_login_user_already_logged_in_failure(std::uint64_t user_id) {
+    decoded = {5, 0, 0, 0};
+    decoded[1] = user_id;
+}
+void handle_login_user_not_found_failure(std::uint64_t user_id) {
+    decoded = {6, 0, 0, 0};
+    decoded[1] = user_id;
+}
+void handle_login_incorrect_password_failure(std::uint64_t user_id) {
+    decoded = {7, 0, 0, 0};
+    decoded[1] = user_id;
+}
+void handle_login_user_already_logged_in_elsewhere_failure(std::uint64_t user_id) {
+    decoded = {8, 0, 0, 0};
+    decoded[1] = user_id;
+}
+void handle_logout_success() {
+    decoded = {9, 0, 0, 0};
+}
+void handle_logout_failure() {
+    decoded = {10, 0, 0, 0};
+}
+void handle_deposit_cash_success(std::uint64_t amount) {
+    decoded = {11, 0, 0, 0};
+    decoded[1] = amount;
+}
+void handle_deposit_cash_failure(std::uint64_t amount) {
+    decoded = {12, 0, 0, 0};
+    decoded[1] = amount;
+}
+void handle_deposit_shares_success(std::uint64_t amount) {
+    decoded = {13, 0, 0, 0};
+    decoded[1] = amount;
+}
+void handle_deposit_shares_failure(std::uint64_t amount) {
+    decoded = {14, 0, 0, 0};
+    decoded[1] = amount;
+}
+void handle_buy_not_logged_in(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {15, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_buy_invalid_price(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {16, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_buy_invalid_quantity(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {17, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_buy_insufficient_funds(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {18, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_buy_invalid_request_id(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {19, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_buy_rejected(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {20, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_buy_filled(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {21, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+    last_fill = {request_id, price, quantity};
     ++replies_received;
 }
-void handle_fill_sell(std::uint32_t, std::uint32_t, std::uint32_t) {}
-void handle_buy_order_in_book(std::uint32_t, std::uint32_t, std::uint32_t) {}
-void handle_sell_order_in_book(std::uint32_t, std::uint32_t, std::uint32_t) {}
-void handle_cancel_buy_failure(std::uint32_t) {}
-void handle_cancel_buy_success(std::uint32_t, std::uint32_t, std::uint32_t) {}
-void handle_cancel_sell_failure(std::uint32_t) {}
-void handle_cancel_sell_success(std::uint32_t, std::uint32_t, std::uint32_t) {}
+void handle_buy_server_error(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {22, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_buy_stored(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {23, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_sell_not_logged_in(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {24, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_sell_invalid_price(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {25, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_sell_invalid_quantity(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {26, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_sell_insufficient_shares(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {27, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_sell_invalid_request_id(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {28, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_sell_rejected(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {29, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_sell_filled(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {30, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_sell_server_error(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {31, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_sell_stored(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {32, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_cancel_buy_success(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {33, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_cancel_buy_not_logged_in_failure(std::uint32_t request_id) {
+    decoded = {34, 0, 0, 0};
+    decoded[1] = request_id;
+}
+void handle_cancel_buy_invalid_request_id_failure(std::uint32_t request_id) {
+    decoded = {35, 0, 0, 0};
+    decoded[1] = request_id;
+}
+void handle_cancel_sell_success(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    decoded = {36, 0, 0, 0};
+    decoded[1] = request_id;
+    decoded[2] = price;
+    decoded[3] = quantity;
+}
+void handle_cancel_sell_not_logged_in_failure(std::uint32_t request_id) {
+    decoded = {37, 0, 0, 0};
+    decoded[1] = request_id;
+}
+void handle_cancel_sell_invalid_request_id_failure(std::uint32_t request_id) {
+    decoded = {38, 0, 0, 0};
+    decoded[1] = request_id;
+}
 void handle_trade(std::uint32_t sequence, std::uint32_t price, std::uint32_t quantity) {
     last_trade = {sequence, price, quantity};
 }
@@ -202,7 +384,7 @@ void test_read_loop_waits_for_full_replies_and_decodes_fields() {
     Peer peer;
     const auto previous_count = replies_received;
     peer.connection.non_blocking(false);
-    Message reply = order_message(5, 12, 100, 3); // Server reply code 5 is a buy fill.
+    Message reply = order_message(BUY_FILLED_CODE, 12, 100, 3);
     asio::write(peer.connection, asio::buffer(reply.data(), 7));
     io.poll();
     check(replies_received == previous_count && pending == 1, "Partial reply must not invoke the handler");
@@ -247,13 +429,32 @@ void test_market_subscription_receives_messages_and_can_reopen() {
     drain_callbacks();
 }
 
+void test_all_reply_codes_route_to_decoded_handlers() {
+    std::cout << "Running " << __func__ << std::endl;
+    for (std::uint8_t code = 0; code < 39; ++code) {
+        Message message = order_message(code, 123, 456, 789);
+        const std::uint64_t value = 0x1122334455667788ULL;
+        bool account_or_deposit = (code >= 1 && code <= 8) || (code >= 11 && code <= 14);
+        if (account_or_deposit) std::memcpy(message.data() + 8, &value, 8);
+        handle_msg(message);
+        check(decoded[0] == code, "Reply routed to the wrong handler");
+        if (code == 0) check(invalid_command == message, "Invalid command must preserve echoed bytes");
+        else if (account_or_deposit) check(decoded[1] == value, "Incorrect user ID/deposit amount");
+        else if (code == 9 || code == 10) check(decoded[1] == 0, "Logout has no payload");
+        else if (code == 34 || code == 35 || code == 37 || code == 38) check(decoded[1] == 123, "Incorrect failed cancellation ID");
+        else check(decoded[1] == 123 && decoded[2] == 456 && decoded[3] == 789,
+                   "Incorrect decoded order fields");
+    }
+}
+
 int main(int argc, char* argv[]) {
     const std::vector<std::pair<std::string, void(*)()>> tests = {
         {"test_request_helpers_encode_the_server_protocol", test_request_helpers_encode_the_server_protocol},
         {"test_dispatch_copies_messages_and_runs_inline_on_the_io_thread", test_dispatch_copies_messages_and_runs_inline_on_the_io_thread},
         {"test_queue_overflow_closes_and_waits_before_reusing_buffers", test_queue_overflow_closes_and_waits_before_reusing_buffers},
         {"test_read_loop_waits_for_full_replies_and_decodes_fields", test_read_loop_waits_for_full_replies_and_decodes_fields},
-        {"test_market_subscription_receives_messages_and_can_reopen", test_market_subscription_receives_messages_and_can_reopen}
+        {"test_market_subscription_receives_messages_and_can_reopen", test_market_subscription_receives_messages_and_can_reopen},
+        {"test_all_reply_codes_route_to_decoded_handlers", test_all_reply_codes_route_to_decoded_handlers},
     };
     int ran = 0;
     try {

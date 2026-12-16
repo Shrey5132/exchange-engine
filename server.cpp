@@ -66,46 +66,62 @@ constexpr std::uint32_t L2_SELL_BITMAP_SIZE = (L1_SELL_BITMAP_SIZE + 63) / 64;
 constexpr std::uint32_t MAX_WRITE_BUFFERS = 100;
 constexpr std::uint32_t MAX_ANNOUNCE_BUFFERS = 1000;
 
-// implies "command led to some meaningful changes"
-// guarantees the end of execution of the command
-constexpr std::uint8_t SUCCESS_CODE = 0x00;
-constexpr Message SUCCESS = {SUCCESS_CODE};
+constexpr std::uint8_t INVALID_COMMAND_CODE = 0;
 
-// implies "command led to no meaningful changes" (it may still change garbage data)
-// guarantees the end of execution of the command
-constexpr std::uint8_t FAILURE_CODE = 0x01;
-constexpr Message FAILURE = {FAILURE_CODE};
+constexpr std::uint8_t OPEN_ACCOUNT_SUCCESS_CODE = 1;
+constexpr std::uint8_t OPEN_ACCOUNT_FAILURE_CODE = 2;
+constexpr std::uint8_t OPEN_ACCOUNT_SERVER_ERROR_CODE = 3;
 
-// guarantees the end of execution of the command
-constexpr std::uint8_t SERVER_ERROR_CODE = 0x02;
-constexpr Message SERVER_ERROR = {SERVER_ERROR_CODE};
+constexpr std::uint8_t LOGIN_SUCCESS_CODE = 4;
+constexpr std::uint8_t LOGIN_USER_ALREADY_LOGGED_IN_FAILURE_CODE = 5;
+constexpr std::uint8_t LOGIN_USER_NOT_FOUND_FAILURE_CODE = 6;
+constexpr std::uint8_t LOGIN_INCORRECT_PASSWORD_FAILURE_CODE = 7;
+constexpr std::uint8_t LOGIN_USER_ALREADY_LOGGED_IN_ELSEWHERE_FAILURE_CODE = 8;
 
-constexpr std::uint8_t REJECT_BUY_CODE = 0x03;
-constexpr std::uint8_t REJECT_SELL_CODE = 0x04;
+constexpr std::uint8_t LOGOUT_SUCCESS_CODE = 9;
+constexpr std::uint8_t LOGOUT_FAILURE_CODE = 10;
 
-constexpr std::uint8_t FILL_BUY_CODE = 0x05;
-Message FILL_BUY_TEMPLATE = {FILL_BUY_CODE};
+constexpr std::uint8_t DEPOSIT_CASH_SUCCESS_CODE = 11;
+constexpr std::uint8_t DEPOSIT_CASH_FAILURE_CODE = 12;
 
-constexpr std::uint8_t FILL_SELL_CODE = 0x06;
-Message FILL_SELL_TEMPLATE = {FILL_SELL_CODE};
+constexpr std::uint8_t DEPOSIT_SHARES_SUCCESS_CODE = 13;
+constexpr std::uint8_t DEPOSIT_SHARES_FAILURE_CODE = 14;
 
-constexpr std::uint8_t BUY_ORDER_IN_BOOK_CODE = 0x07;
-constexpr std::uint8_t SELL_ORDER_IN_BOOK_CODE = 0x08;
+constexpr std::uint8_t BUY_NOT_LOGGED_IN_CODE = 15;
+constexpr std::uint8_t BUY_INVALID_PRICE_CODE = 16;
+constexpr std::uint8_t BUY_INVALID_QUANTITY_CODE = 17;
+constexpr std::uint8_t BUY_INSUFFICIENT_FUNDS_CODE = 18;
+constexpr std::uint8_t BUY_INVALID_REQUEST_ID_CODE = 19;
+constexpr std::uint8_t BUY_REJECTED_CODE = 20;
+constexpr std::uint8_t BUY_FILLED_CODE = 21;
+constexpr std::uint8_t BUY_SERVER_ERROR_CODE = 22;
+constexpr std::uint8_t BUY_STORED_CODE = 23;
 
-constexpr std::uint8_t CANCEL_BUY_FAILURE_CODE = 0x09;
-constexpr std::uint8_t CANCEL_BUY_SUCCESS_CODE = 0x0A;
-constexpr std::uint8_t CANCEL_SELL_FAILURE_CODE = 0x0B;
-constexpr std::uint8_t CANCEL_SELL_SUCCESS_CODE = 0x0C;
+constexpr std::uint8_t SELL_NOT_LOGGED_IN_CODE = 24;
+constexpr std::uint8_t SELL_INVALID_PRICE_CODE = 25;
+constexpr std::uint8_t SELL_INVALID_QUANTITY_CODE = 26;
+constexpr std::uint8_t SELL_INSUFFICIENT_SHARES_CODE = 27;
+constexpr std::uint8_t SELL_INVALID_REQUEST_ID_CODE = 28;
+constexpr std::uint8_t SELL_REJECTED_CODE = 29;
+constexpr std::uint8_t SELL_FILLED_CODE = 30;
+constexpr std::uint8_t SELL_SERVER_ERROR_CODE = 31;
+constexpr std::uint8_t SELL_STORED_CODE = 32;
+
+constexpr std::uint8_t CANCEL_BUY_SUCCESS_CODE = 33;
+constexpr std::uint8_t CANCEL_BUY_NOT_LOGGED_IN_FAILURE_CODE = 34;
+constexpr std::uint8_t CANCEL_BUY_INVALID_REQUEST_ID_FAILURE_CODE = 35;
+
+constexpr std::uint8_t CANCEL_SELL_SUCCESS_CODE = 36;
+constexpr std::uint8_t CANCEL_SELL_NOT_LOGGED_IN_FAILURE_CODE = 37;
+constexpr std::uint8_t CANCEL_SELL_INVALID_REQUEST_ID_FAILURE_CODE = 38;
 
 std::uint32_t trade_seq = 0;
-Message TRADE_TEMPLATE;
 
 asio::io_context io;
 tcp::acceptor acceptor(io, tcp::endpoint(asio::ip::make_address(IP_ADDRESS), PORT));
 
 udp::socket announce_sock(io, udp::v4());
-udp::endpoint announce_destination(
-    asio::ip::make_address(ANNOUNCE_IP_ADDRESS), ANNOUNCE_PORT);
+udp::endpoint announce_endpoint(asio::ip::make_address(ANNOUNCE_IP_ADDRESS), ANNOUNCE_PORT);
 boost::circular_buffer<Message> announce_buffers(MAX_ANNOUNCE_BUFFERS);
 
 struct Account {
@@ -304,7 +320,7 @@ void announce_msg(const Message& msg) {
 
 void announce_msg_loop() {
     announce_sock.async_send_to(
-        asio::buffer(announce_buffers.front()), announce_destination,
+        asio::buffer(announce_buffers.front()), announce_endpoint,
         [](boost::system::error_code ec, std::size_t) {
             if (ec)
                 std::cout << "announcement failed: " << ec.message() << "\n";
@@ -317,7 +333,8 @@ void announce_msg_loop() {
 void handle_msg(std::uint32_t session_idx, Message& msg) {
     std::uint8_t code = msg[0];
     if (code >= handlers.size()) {
-        write_msg(session_idx, FAILURE);
+        msg[0] = INVALID_COMMAND_CODE;
+        write_msg(session_idx, msg);
         return;
     }
     handlers[code](session_idx, msg);        
@@ -326,192 +343,188 @@ void handle_msg(std::uint32_t session_idx, Message& msg) {
 void handle_open_account_msg(std::uint32_t session_idx, Message& msg) {
     if (accounts_size == MAX_ACCOUNTS) {
         std::cout << "server at max account capacity\n";
-        write_msg(session_idx, SERVER_ERROR);
+        msg[0] = OPEN_ACCOUNT_SERVER_ERROR_CODE;
+        write_msg(session_idx, msg);
         return;
     }
     Account& a = accounts[accounts_size];
     std::memcpy(&(a.user_id), msg.data() + 8, 8);
     if (!user_id_to_account_idx.try_emplace(a.user_id, accounts_size).second) {
-        write_msg(session_idx, FAILURE);
+        msg[0] = OPEN_ACCOUNT_FAILURE_CODE;
+        write_msg(session_idx, msg);
         return;
     }
     ++accounts_size;
     std::memcpy(&(a.password), msg.data() + 1, 7);
-    write_msg(session_idx, SUCCESS);
+    msg[0] = OPEN_ACCOUNT_SUCCESS_CODE;
+    write_msg(session_idx, msg);
 }
 
 void handle_login_msg(std::uint32_t session_idx, Message& msg) {
     ClientSession& s = sessions[session_idx];
     if (s.account_idx != NULL_IDX) {
-        write_msg(session_idx, FAILURE);
+        msg[0] = LOGIN_USER_ALREADY_LOGGED_IN_FAILURE_CODE;
+        write_msg(session_idx, msg);
         return;
     }
-
     std::uint64_t user_id;
     std::uint64_t password = 0;
     std::memcpy(&user_id, msg.data() + 8, 8);
     std::memcpy(&password, msg.data() + 1, 7);
-    
     auto entry = user_id_to_account_idx.find(user_id);
-    if (entry == user_id_to_account_idx.end() ||
-        accounts[entry->second].password != password ||
-        accounts[entry->second].session_idx != NULL_IDX) {
-        write_msg(session_idx, FAILURE);
+    if (entry == user_id_to_account_idx.end()) {
+        msg[0] = LOGIN_USER_NOT_FOUND_FAILURE_CODE;
+        write_msg(session_idx, msg);
         return;
     }
-
+    if (accounts[entry->second].password != password) {
+        msg[0] = LOGIN_INCORRECT_PASSWORD_FAILURE_CODE;
+        write_msg(session_idx, msg);
+        return;
+    }
+    if (accounts[entry->second].session_idx != NULL_IDX) {
+        msg[0] = LOGIN_USER_ALREADY_LOGGED_IN_ELSEWHERE_FAILURE_CODE;
+        write_msg(session_idx, msg);
+        return;
+    }
     s.account_idx = entry->second;
     accounts[entry->second].session_idx = session_idx;
-    write_msg(session_idx, SUCCESS);
+    msg[0] = LOGIN_SUCCESS_CODE;
+    write_msg(session_idx, msg);
 }
 
-void handle_logout_msg(std::uint32_t session_idx, Message&) {
+void handle_logout_msg(std::uint32_t session_idx, Message& msg) {
     ClientSession& s = sessions[session_idx];
     if (s.account_idx == NULL_IDX) {
-        write_msg(session_idx, FAILURE);
+        msg[0] = LOGOUT_FAILURE_CODE;
+        write_msg(session_idx, msg);
         return;
     }
     accounts[s.account_idx].session_idx = NULL_IDX;
     s.account_idx = NULL_IDX;
-    write_msg(session_idx, SUCCESS);
+    msg[0] = LOGOUT_SUCCESS_CODE;
+    write_msg(session_idx, msg);
 }
 
 void handle_deposit_cash_msg(std::uint32_t session_idx, Message& msg) {
     ClientSession& s = sessions[session_idx];
     if (s.account_idx == NULL_IDX) {
-        write_msg(session_idx, FAILURE);
+        msg[0] = DEPOSIT_CASH_FAILURE_CODE;
+        write_msg(session_idx, msg);
         return;
     }
     std::uint64_t amount;
     std::memcpy(&amount, msg.data() + 8, 8);
-    if (amount == 0) {
-        write_msg(session_idx, FAILURE);
-        return;
-    }
     accounts[s.account_idx].balance += amount;
-    write_msg(session_idx, SUCCESS);
+    msg[0] = DEPOSIT_CASH_SUCCESS_CODE;
+    write_msg(session_idx, msg);
 }
 
 void handle_deposit_shares_msg(std::uint32_t session_idx, Message& msg) {
     ClientSession& s = sessions[session_idx];
     if (s.account_idx == NULL_IDX) {
-        write_msg(session_idx, FAILURE);
+        msg[0] = DEPOSIT_SHARES_FAILURE_CODE;
+        write_msg(session_idx, msg);
         return;
     }
     std::uint64_t amount;
     std::memcpy(&amount, msg.data() + 8, 8);
-    if (amount == 0) {
-        write_msg(session_idx, FAILURE);
-        return;
-    }
     accounts[s.account_idx].shares += amount;
-    write_msg(session_idx, SUCCESS);
+    msg[0] = DEPOSIT_SHARES_SUCCESS_CODE;
+    write_msg(session_idx, msg);
 }
 
 void handle_buy_msg(std::uint32_t session_idx, Message& msg) {
-    // initial checks + data copying
-    // if no slots are free, reject the order even if it doesn't end up on the orderbook
-    if (free_buy_order_slots.empty()) {
-        std::cout << "server at max buy order capacity\n";
-        msg[0] = SERVER_ERROR_CODE;
-        write_msg(session_idx, msg);
-        return;
-    }
-
     ClientSession& s = sessions[session_idx];
 
-    if (s.account_idx == NULL_IDX) {
-        msg[0] = FAILURE_CODE;
+    std::uint32_t account_idx = s.account_idx;
+    if (account_idx == NULL_IDX) {
+        msg[0] = BUY_NOT_LOGGED_IN_CODE;
         write_msg(session_idx, msg);
         return;
     }
 
-    std::uint32_t order_idx = free_buy_order_slots.back();
-    OrderNode& o = buy_orders[order_idx];
-
-    std::memcpy(&o.price, msg.data() + 8, 4);
-    if (o.price == 0 || o.price >= MAX_BUY_PRICE_LEVELS) {
-        msg[0] = FAILURE_CODE;
+    std::uint32_t price;
+    std::memcpy(&price, msg.data() + 8, 4);
+    if (price == 0 || price >= MAX_BUY_PRICE_LEVELS) {
+        msg[0] = BUY_INVALID_PRICE_CODE;
         write_msg(session_idx, msg);
         return;
     }
 
-    std::memcpy(&o.quantity, msg.data() + 12, 4);
-    if (o.quantity == 0) {
-        msg[0] = FAILURE_CODE;
+    std::uint32_t quantity;
+    std::memcpy(&quantity, msg.data() + 12, 4);
+    if (quantity == 0) {
+        msg[0] = BUY_INVALID_QUANTITY_CODE;
         write_msg(session_idx, msg);
         return;
     }    
 
-    Account& buyer = accounts[s.account_idx];
-    std::uint64_t cost = static_cast<std::uint64_t>(o.price) * o.quantity;
+    Account& buyer = accounts[account_idx];
+    std::uint64_t cost = static_cast<std::uint64_t>(price) * quantity;
     if (buyer.balance < cost) {
-        msg[0] = FAILURE_CODE;
+        msg[0] = BUY_INSUFFICIENT_FUNDS_CODE;
         write_msg(session_idx, msg);
         return;
     }
     
-    std::memcpy(&o.request_id, msg.data() + 4, 4);
-    std::uint64_t order_id = (static_cast<std::uint64_t>(s.account_idx) << 32) | o.request_id;
+    std::uint32_t request_id;
+    std::memcpy(&request_id, msg.data() + 4, 4);
+    std::uint64_t order_id = (static_cast<std::uint64_t>(account_idx) << 32) | request_id;
     if (buy_order_id_to_idx.contains(order_id)) {
-        msg[0] = FAILURE_CODE;
+        msg[0] = BUY_INVALID_REQUEST_ID_CODE;
         write_msg(session_idx, msg);
         return;
     }
 
-    o.account_idx = s.account_idx;
     buyer.balance -= cost;
 
-    // match
     while (true) {
         if (L3_SELL_BITMAP == 0)
             break;
         std::uint32_t best_ask = get_best_ask();
-        if (best_ask > o.price)
+        if (best_ask > price)
             break;
 
         OrderLinkedList& rest_o_ll = sell_price_level_to_order_ll[best_ask];
-        OrderNode& rest_o = sell_orders[rest_o_ll.head_idx];
-        Account& seller = accounts[rest_o.account_idx];
+        std::uint32_t rest_o_idx = rest_o_ll.head_idx;
+        OrderNode& rest_o = sell_orders[rest_o_idx];
 
         // self trade prevention policy: reject the remaining quantity
-        if (o.account_idx == rest_o.account_idx) {
-            buyer.balance += static_cast<std::uint64_t>(o.price) * o.quantity;
-            msg[0] = REJECT_BUY_CODE;
-            std::memcpy(msg.data() + 8, &o.price, 4);
-            std::memcpy(msg.data() + 12, &o.quantity, 4);
+        if (account_idx == rest_o.account_idx) {
+            buyer.balance += static_cast<std::uint64_t>(price) * quantity;
+            msg[0] = BUY_REJECTED_CODE;
+            std::memcpy(msg.data() + 12, &quantity, 4);
             write_msg(session_idx, msg);
             return;
         }
 
-        std::uint32_t fill_quantity = std::min(o.quantity, rest_o.quantity);
-        o.quantity -= fill_quantity;
+        Account& seller = accounts[rest_o.account_idx];
+        std::uint32_t fill_quantity = std::min(quantity, rest_o.quantity);
+        quantity -= fill_quantity;
         rest_o.quantity -= fill_quantity;
-        buyer.balance += static_cast<std::uint64_t>(o.price - best_ask) * fill_quantity;
+        buyer.balance += static_cast<std::uint64_t>(price - best_ask) * fill_quantity;
         buyer.shares += fill_quantity;
         seller.balance += static_cast<std::uint64_t>(best_ask) * fill_quantity;
 
-        msg[0] = FILL_BUY_CODE;
-        std::memcpy(msg.data() + 8, &best_ask, 4);
-        std::memcpy(msg.data() + 12, &fill_quantity, 4);
-        write_msg(session_idx, msg);
+        Message fill_msg;
+        fill_msg[0] = BUY_FILLED_CODE;
+        std::memcpy(fill_msg.data() + 4, &request_id, 4);
+        std::memcpy(fill_msg.data() + 8, &best_ask, 4);
+        std::memcpy(fill_msg.data() + 12, &fill_quantity, 4);
+        write_msg(session_idx, fill_msg);
 
         if (seller.session_idx != NULL_IDX) {
-            std::memcpy(FILL_SELL_TEMPLATE.data() + 4, &rest_o.request_id, 4);
-            std::memcpy(FILL_SELL_TEMPLATE.data() + 8, &best_ask, 4);
-            std::memcpy(FILL_SELL_TEMPLATE.data() + 12, &fill_quantity, 4);
-            write_msg(seller.session_idx, FILL_SELL_TEMPLATE);
+            fill_msg[0] = SELL_FILLED_CODE;
+            std::memcpy(fill_msg.data() + 4, &rest_o.request_id, 4);
+            write_msg(seller.session_idx, fill_msg);
         }
 
-        // announce trade
-        std::memcpy(TRADE_TEMPLATE.data() + 4, &trade_seq, 4);
+        std::memcpy(fill_msg.data() + 4, &trade_seq, 4);
         ++trade_seq;
-        std::memcpy(TRADE_TEMPLATE.data() + 8, &best_ask, 4);
-        std::memcpy(TRADE_TEMPLATE.data() + 12, &fill_quantity, 4);
-        announce_msg(TRADE_TEMPLATE);
+        announce_msg(fill_msg);
 
         if (rest_o.quantity == 0) {
-            std::uint32_t rest_o_idx = rest_o_ll.head_idx;
             if (rest_o_ll.head_idx == rest_o_ll.tail_idx) {
                 rest_o_ll.head_idx = NULL_IDX;
                 clear_asks_bit(best_ask);
@@ -523,28 +536,40 @@ void handle_buy_msg(std::uint32_t session_idx, Message& msg) {
             free_sell_order_slots.push_back(rest_o_idx);
         }
 
-        if (o.quantity == 0)
+        if (quantity == 0)
             return;
     }
 
-    // store
+    if (free_buy_order_slots.empty()) {
+        std::cout << "server at max buy order capacity\n";
+        buyer.balance += static_cast<std::uint64_t>(price) * quantity;
+        msg[0] = BUY_SERVER_ERROR_CODE;
+        std::memcpy(msg.data() + 12, &quantity, 4);
+        write_msg(session_idx, msg);
+        return;
+    }
+
+    std::uint32_t order_idx = free_buy_order_slots.back();
     free_buy_order_slots.pop_back();
+    OrderNode& o = buy_orders[order_idx];
+    o.account_idx = account_idx;
+    o.request_id = request_id;
+    o.price = price;
+    o.quantity = quantity;
     buy_order_id_to_idx.insert({order_id, order_idx});
-    OrderLinkedList& order_ll = buy_price_level_to_order_ll[o.price];
+    OrderLinkedList& order_ll = buy_price_level_to_order_ll[price];
     if (order_ll.head_idx == NULL_IDX) {
         order_ll.head_idx = order_idx;
         order_ll.tail_idx = order_idx;
-        set_bids_bit(o.price);
+        set_bids_bit(price);
     } else {
         o.prev = order_ll.tail_idx;
         buy_orders[o.prev].next = order_idx;
         order_ll.tail_idx = order_idx;
     }
 
-    // write msg
-    msg[0] = BUY_ORDER_IN_BOOK_CODE;
-    std::memcpy(msg.data() + 8, &o.price, 4);
-    std::memcpy(msg.data() + 12, &o.quantity, 4);
+    msg[0] = BUY_STORED_CODE;
+    std::memcpy(msg.data() + 12, &quantity, 4);
     write_msg(session_idx, msg);
 }
 
@@ -585,140 +610,139 @@ void clear_asks_bit(std::uint32_t price) {
 }
 
 void handle_sell_msg(std::uint32_t session_idx, Message& msg) {
-    // initial checks + data copying
-    // if no slots are free, reject the order even if it doesn't end up on the orderbook
-    if (free_sell_order_slots.empty()) {
-        std::cout << "server at max sell order capacity\n";
-        msg[0] = SERVER_ERROR_CODE;
-        write_msg(session_idx, msg);
-        return;
-    }
-
     ClientSession& s = sessions[session_idx];
 
-    if (s.account_idx == NULL_IDX) {
-        msg[0] = FAILURE_CODE;
+    std::uint32_t account_idx = s.account_idx;
+    if (account_idx == NULL_IDX) {
+        msg[0] = SELL_NOT_LOGGED_IN_CODE;
         write_msg(session_idx, msg);
         return;
     }
 
-    std::uint32_t order_idx = free_sell_order_slots.back();
-    OrderNode& o = sell_orders[order_idx];
-
-    std::memcpy(&o.price, msg.data() + 8, 4);
-    if (o.price == 0 || o.price >= MAX_SELL_PRICE_LEVELS) {
-        msg[0] = FAILURE_CODE;
+    std::uint32_t price;
+    std::memcpy(&price, msg.data() + 8, 4);
+    if (price == 0 || price >= MAX_SELL_PRICE_LEVELS) {
+        msg[0] = SELL_INVALID_PRICE_CODE;
         write_msg(session_idx, msg);
         return;
     }
 
-    std::memcpy(&o.quantity, msg.data() + 12, 4);
-    if (o.quantity == 0) {
-        msg[0] = FAILURE_CODE;
+    std::uint32_t quantity;
+    std::memcpy(&quantity, msg.data() + 12, 4);
+    if (quantity == 0) {
+        msg[0] = SELL_INVALID_QUANTITY_CODE;
         write_msg(session_idx, msg);
         return;
     }
 
-    Account& seller = accounts[s.account_idx];
-    if (seller.shares < o.quantity) {
-        msg[0] = FAILURE_CODE;
+    Account& seller = accounts[account_idx];
+    if (seller.shares < quantity) {
+        msg[0] = SELL_INSUFFICIENT_SHARES_CODE;
         write_msg(session_idx, msg);
         return;
     }
 
-    std::memcpy(&o.request_id, msg.data() + 4, 4);
-    std::uint64_t order_id = (static_cast<std::uint64_t>(s.account_idx) << 32) | o.request_id;
+    std::uint32_t request_id;
+    std::memcpy(&request_id, msg.data() + 4, 4);
+    std::uint64_t order_id = (static_cast<std::uint64_t>(account_idx) << 32) | request_id;
     if (sell_order_id_to_idx.contains(order_id)) {
-        msg[0] = FAILURE_CODE;
+        msg[0] = SELL_INVALID_REQUEST_ID_CODE;
         write_msg(session_idx, msg);
         return;
     }
 
-    o.account_idx = s.account_idx;
-    seller.shares -= o.quantity;
+    seller.shares -= quantity;
 
-    // match
     while (true) {
         if (L3_BUY_BITMAP == 0)
             break;
         std::uint32_t best_bid = get_best_bid();
-        if (best_bid < o.price)
+        if (best_bid < price)
             break;
 
         OrderLinkedList& rest_o_ll = buy_price_level_to_order_ll[best_bid];
-        OrderNode& rest_o = buy_orders[rest_o_ll.head_idx];
-        Account& buyer = accounts[rest_o.account_idx];
-        
+        std::uint32_t rest_o_idx = rest_o_ll.head_idx;
+        OrderNode& rest_o = buy_orders[rest_o_idx];
+
         // self trade prevention policy: reject the remaining quantity
-        if (o.account_idx == rest_o.account_idx) {
-            seller.shares += o.quantity;
-            msg[0] = REJECT_SELL_CODE;
-            std::memcpy(msg.data() + 8, &o.price, 4);
-            std::memcpy(msg.data() + 12, &o.quantity, 4);
+        if (account_idx == rest_o.account_idx) {
+            seller.shares += quantity;
+            msg[0] = SELL_REJECTED_CODE;
+            std::memcpy(msg.data() + 12, &quantity, 4);
             write_msg(session_idx, msg);
             return;
         }
 
-        std::uint32_t fill_quantity = std::min(o.quantity, rest_o.quantity);
-        o.quantity -= fill_quantity;
+        Account& buyer = accounts[rest_o.account_idx];
+        std::uint32_t fill_quantity = std::min(quantity, rest_o.quantity);
+        quantity -= fill_quantity;
         rest_o.quantity -= fill_quantity;
         buyer.shares += fill_quantity;
         seller.balance += static_cast<std::uint64_t>(best_bid) * fill_quantity;
 
-        msg[0] = FILL_SELL_CODE;
-        std::memcpy(msg.data() + 8, &best_bid, 4);
-        std::memcpy(msg.data() + 12, &fill_quantity, 4);
-        write_msg(session_idx, msg);
+        Message fill_msg;
+        fill_msg[0] = SELL_FILLED_CODE;
+        std::memcpy(fill_msg.data() + 4, &request_id, 4);
+        std::memcpy(fill_msg.data() + 8, &best_bid, 4);
+        std::memcpy(fill_msg.data() + 12, &fill_quantity, 4);
+        write_msg(session_idx, fill_msg);
 
         if (buyer.session_idx != NULL_IDX) {
-            std::memcpy(FILL_BUY_TEMPLATE.data() + 4, &rest_o.request_id, 4);
-            std::memcpy(FILL_BUY_TEMPLATE.data() + 8, &best_bid, 4);
-            std::memcpy(FILL_BUY_TEMPLATE.data() + 12, &fill_quantity, 4);
-            write_msg(buyer.session_idx, FILL_BUY_TEMPLATE);
+            fill_msg[0] = BUY_FILLED_CODE;
+            std::memcpy(fill_msg.data() + 4, &rest_o.request_id, 4);
+            write_msg(buyer.session_idx, fill_msg);
         }
 
-        // announce trade
-        std::memcpy(TRADE_TEMPLATE.data() + 4, &trade_seq, 4);
+        std::memcpy(fill_msg.data() + 4, &trade_seq, 4);
         ++trade_seq;
-        std::memcpy(TRADE_TEMPLATE.data() + 8, &best_bid, 4);
-        std::memcpy(TRADE_TEMPLATE.data() + 12, &fill_quantity, 4);
-        announce_msg(TRADE_TEMPLATE);
+        announce_msg(fill_msg);
 
         if (rest_o.quantity == 0) {
-            std::uint32_t rest_o_idx = rest_o_ll.head_idx;
             if (rest_o_ll.head_idx == rest_o_ll.tail_idx) {
                 rest_o_ll.head_idx = NULL_IDX;
                 clear_bids_bit(best_bid);
             } else {
                 rest_o_ll.head_idx = rest_o.next;
-            }   
+            }
             std::uint64_t rest_o_id = (static_cast<std::uint64_t>(rest_o.account_idx) << 32) | rest_o.request_id;
             buy_order_id_to_idx.erase(rest_o_id);
             free_buy_order_slots.push_back(rest_o_idx);
         }
 
-        if (o.quantity == 0)
+        if (quantity == 0)
             return;
     }
 
-    // store
+    if (free_sell_order_slots.empty()) {
+        std::cout << "server at max sell order capacity\n";
+        seller.shares += quantity;
+        msg[0] = SELL_SERVER_ERROR_CODE;
+        std::memcpy(msg.data() + 12, &quantity, 4);
+        write_msg(session_idx, msg);
+        return;
+    }
+
+    std::uint32_t order_idx = free_sell_order_slots.back();
     free_sell_order_slots.pop_back();
+    OrderNode& o = sell_orders[order_idx];
+    o.account_idx = account_idx;
+    o.request_id = request_id;
+    o.price = price;
+    o.quantity = quantity;
     sell_order_id_to_idx.insert({order_id, order_idx});
-    OrderLinkedList& order_ll = sell_price_level_to_order_ll[o.price];
+    OrderLinkedList& order_ll = sell_price_level_to_order_ll[price];
     if (order_ll.head_idx == NULL_IDX) {
         order_ll.head_idx = order_idx;
         order_ll.tail_idx = order_idx;
-        set_asks_bit(o.price);
+        set_asks_bit(price);
     } else {
         o.prev = order_ll.tail_idx;
         sell_orders[o.prev].next = order_idx;
         order_ll.tail_idx = order_idx;
     }
 
-    // write msg
-    msg[0] = SELL_ORDER_IN_BOOK_CODE;
-    std::memcpy(msg.data() + 8, &o.price, 4);
-    std::memcpy(msg.data() + 12, &o.quantity, 4);
+    msg[0] = SELL_STORED_CODE;
+    std::memcpy(msg.data() + 12, &quantity, 4);
     write_msg(session_idx, msg);
 }
 
@@ -761,7 +785,7 @@ void clear_bids_bit(std::uint32_t price) {
 void handle_cancel_buy_msg(std::uint32_t session_idx, Message& msg) {
     ClientSession& s = sessions[session_idx];
     if (s.account_idx == NULL_IDX) {
-        msg[0] = CANCEL_BUY_FAILURE_CODE;
+        msg[0] = CANCEL_BUY_NOT_LOGGED_IN_FAILURE_CODE;
         write_msg(session_idx, msg);
         return;
     }
@@ -771,7 +795,7 @@ void handle_cancel_buy_msg(std::uint32_t session_idx, Message& msg) {
     std::uint64_t order_id = (static_cast<std::uint64_t>(s.account_idx) << 32) | request_id;
     auto entry = buy_order_id_to_idx.find(order_id);
     if (entry == buy_order_id_to_idx.end()) {
-        msg[0] = CANCEL_BUY_FAILURE_CODE;
+        msg[0] = CANCEL_BUY_INVALID_REQUEST_ID_FAILURE_CODE;
         write_msg(session_idx, msg);
         return;
     }
@@ -804,7 +828,7 @@ void handle_cancel_buy_msg(std::uint32_t session_idx, Message& msg) {
 void handle_cancel_sell_msg(std::uint32_t session_idx, Message& msg) {
     ClientSession& s = sessions[session_idx];
     if (s.account_idx == NULL_IDX) {
-        msg[0] = CANCEL_SELL_FAILURE_CODE;
+        msg[0] = CANCEL_SELL_NOT_LOGGED_IN_FAILURE_CODE;
         write_msg(session_idx, msg);
         return;
     }
@@ -814,7 +838,7 @@ void handle_cancel_sell_msg(std::uint32_t session_idx, Message& msg) {
     std::uint64_t order_id = (static_cast<std::uint64_t>(s.account_idx) << 32) | request_id;
     auto entry = sell_order_id_to_idx.find(order_id);
     if (entry == sell_order_id_to_idx.end()) {
-        msg[0] = CANCEL_SELL_FAILURE_CODE;
+        msg[0] = CANCEL_SELL_INVALID_REQUEST_ID_FAILURE_CODE;
         write_msg(session_idx, msg);
         return;
     }

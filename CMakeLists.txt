@@ -77,6 +77,13 @@ add_executable(buy_cancel_bot examples/buy_cancel_bot.cpp)
 target_link_libraries(buy_cancel_bot PRIVATE exchange_client)
 copy_windows_asan_runtime(buy_cancel_bot)
 
+add_executable(handler_latency benchmarks/handler_latency.cpp)
+target_link_libraries(handler_latency PRIVATE project_options)
+if(ENABLE_SANITIZERS)
+    target_compile_definitions(handler_latency PRIVATE HANDLER_BENCHMARK_SANITIZED)
+endif()
+copy_windows_asan_runtime(handler_latency)
+
 # Standalone socket-learning examples, independent of the exchange protocol.
 foreach(side IN ITEMS server client)
     add_executable(socket_demo_${side} examples/socket_demo/${side}.cpp)
@@ -97,6 +104,8 @@ if(BUILD_TESTING)
     copy_windows_asan_runtime(test_client_core)
     add_test(NAME client_core COMMAND test_client_core)
     set_tests_properties(client_core PROPERTIES RUN_SERIAL TRUE TIMEOUT 30)
+    add_test(NAME handler_benchmark_verify COMMAND handler_latency --verify)
+    set_tests_properties(handler_benchmark_verify PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
 
     foreach(name IN ITEMS matching cancel_replies announce)
         add_executable(test_${name} tests/test_${name}.cpp)

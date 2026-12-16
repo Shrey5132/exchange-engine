@@ -36,7 +36,7 @@ int main(int argc, char* argv[]) {
                 continue;
             if (error)
                 throw boost::system::system_error(error);
-            if (size != 16 || message[0] != 0)
+            if (size != 16)
                 continue;
 
             // Same native-endian field layout as server.cpp; no account IDs are public.

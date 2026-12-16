@@ -4,6 +4,11 @@
 
 using boost::asio::ip::udp;
 
+bool same_trade_fields(const Message& actual, const Message& expected) {
+    // The market feed defines only the sequence/price/quantity fields.
+    return std::memcmp(actual.data() + 4, expected.data() + 4, 12) == 0;
+}
+
 std::size_t receive_announcement(udp::socket& receiver, Message& message) {
     receiver.non_blocking(true);
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
@@ -24,7 +29,7 @@ void test_announcement_overflow_drops_new_messages() {
     // Setup: a capacity of two makes overflow easy to inspect.
     reset_server_state();
     udp::socket receiver(io, udp::endpoint(udp::v4(), 0));
-    announce_destination = udp::endpoint(
+    announce_endpoint = udp::endpoint(
         boost::asio::ip::make_address("127.0.0.1"), receiver.local_endpoint().port());
     announce_buffers.set_capacity(2);
 
@@ -65,7 +70,7 @@ void test_announcement_restarts_after_queue_drains() {
     // Setup.
     reset_server_state();
     udp::socket receiver(io, udp::endpoint(udp::v4(), 0));
-    announce_destination = udp::endpoint(
+    announce_endpoint = udp::endpoint(
         boost::asio::ip::make_address("127.0.0.1"), receiver.local_endpoint().port());
 
     // Operation / Checks: each publication starts from an idle sender.
@@ -87,7 +92,7 @@ void test_both_matching_directions_publish_one_event_per_fill() {
     // Setup: seller 0 and buyer 1; capture public events on an ephemeral port.
     reset_server_state();
     udp::socket receiver(io, udp::endpoint(udp::v4(), 0));
-    announce_destination = udp::endpoint(
+    announce_endpoint = udp::endpoint(
         boost::asio::ip::make_address("127.0.0.1"), receiver.local_endpoint().port());
     trade_seq = 0;
     connect_logged_in_client(0, 0);
@@ -114,7 +119,7 @@ void test_both_matching_directions_publish_one_event_per_fill() {
         Message received{};
         check(receive_announcement(receiver, received) == Message{}.size(),
               "Trade event must be one 16-byte datagram");
-        check(received == message, "Incorrect trade sequence, execution price or quantity");
+        check(same_trade_fields(received, message), "Incorrect trade sequence, execution price or quantity");
     }
     check(trade_seq == 3, "Only the three matches should create public events");
     receiver.non_blocking(true);
@@ -143,7 +148,7 @@ void test_multicast_delivers_trades_to_two_independent_receivers() {
     second.set_option(udp::socket::reuse_address(true));
     second.bind(udp::endpoint(udp::v4(), first.local_endpoint().port()));
     second.set_option(boost::asio::ip::multicast::join_group(group, local_interface));
-    announce_destination = udp::endpoint(group, first.local_endpoint().port());
+    announce_endpoint = udp::endpoint(group, first.local_endpoint().port());
     trade_seq = 0;
     connect_logged_in_client(0, 0);
     connect_logged_in_client(1, 1);
@@ -163,9 +168,9 @@ void test_multicast_delivers_trades_to_two_independent_receivers() {
     };
     for (const Message& message : expected) {
         Message received{};
-        check(receive_announcement(first, received) == Message{}.size() && received == message,
+        check(receive_announcement(first, received) == Message{}.size() && same_trade_fields(received, message),
               "First subscriber must receive the trade");
-        check(receive_announcement(second, received) == Message{}.size() && received == message,
+        check(receive_announcement(second, received) == Message{}.size() && same_trade_fields(received, message),
               "Second subscriber must receive the same trade");
     }
 
@@ -179,6 +184,68 @@ void test_multicast_delivers_trades_to_two_independent_receivers() {
           "Remaining subscriber must continue receiving");
 }
 
+void test_buy_announces_when_resting_owner_is_offline() {
+    start_test(__func__);
+    // Setup: a resting order remains after its owner disconnects.
+    reset_server_state();
+    udp::socket receiver(io, udp::endpoint(udp::v4(), 0));
+    announce_endpoint = udp::endpoint(boost::asio::ip::make_address("127.0.0.1"), receiver.local_endpoint().port());
+    trade_seq = 0;
+    connect_logged_in_client(0, 0);
+    connect_logged_in_client(1, 1);
+    accounts[0].balance = 1000;
+    accounts[0].shares = 10;
+    accounts[1].balance = 1000;
+    accounts[1].shares = 10;
+    place_sell_order(0, 7, 100, 2);
+    finish_outgoing_writes();
+    check_reply_type(0, SELL_STORED_CODE);
+    close_session(0);
+    finish_outgoing_writes();
+
+    // Operation: the connected taker fills the offline owner's order.
+    place_buy_order(1, 42, 110, 2);
+    finish_outgoing_writes();
+
+    // Checks: private request ID and public sequence survive buffer reuse.
+    check_order_reply(1, BUY_FILLED_CODE, 42, 100, 2);
+    Message received{};
+    check(receive_announcement(receiver, received) == 16, "Expected one complete public trade");
+    check(same_trade_fields(received, make_order_message(0, 0, 100, 2)), "Incorrect public trade fields");
+    check(trade_seq == 1, "The fill must advance the public sequence once");
+}
+
+void test_sell_announces_when_resting_owner_is_offline() {
+    start_test(__func__);
+    // Setup: a resting order remains after its owner disconnects.
+    reset_server_state();
+    udp::socket receiver(io, udp::endpoint(udp::v4(), 0));
+    announce_endpoint = udp::endpoint(boost::asio::ip::make_address("127.0.0.1"), receiver.local_endpoint().port());
+    trade_seq = 0;
+    connect_logged_in_client(0, 0);
+    connect_logged_in_client(1, 1);
+    accounts[0].balance = 1000;
+    accounts[0].shares = 10;
+    accounts[1].balance = 1000;
+    accounts[1].shares = 10;
+    place_buy_order(0, 7, 100, 2);
+    finish_outgoing_writes();
+    check_reply_type(0, BUY_STORED_CODE);
+    close_session(0);
+    finish_outgoing_writes();
+
+    // Operation: the connected taker fills the offline owner's order.
+    place_sell_order(1, 42, 90, 2);
+    finish_outgoing_writes();
+
+    // Checks: private request ID and public sequence survive buffer reuse.
+    check_order_reply(1, SELL_FILLED_CODE, 42, 100, 2);
+    Message received{};
+    check(receive_announcement(receiver, received) == 16, "Expected one complete public trade");
+    check(same_trade_fields(received, make_order_message(0, 0, 100, 2)), "Incorrect public trade fields");
+    check(trade_seq == 1, "The fill must advance the public sequence once");
+}
+
 int main(int argc, char* argv[]) {
     const std::vector<TestCase> tests = {
         {"test_announcement_overflow_drops_new_messages",
@@ -189,6 +256,8 @@ int main(int argc, char* argv[]) {
          test_both_matching_directions_publish_one_event_per_fill},
         {"test_multicast_delivers_trades_to_two_independent_receivers",
          test_multicast_delivers_trades_to_two_independent_receivers},
+        {"test_buy_announces_when_resting_owner_is_offline", test_buy_announces_when_resting_owner_is_offline},
+        {"test_sell_announces_when_resting_owner_is_offline", test_sell_announces_when_resting_owner_is_offline},
     };
     return run_tests(tests, argc, argv);
 }

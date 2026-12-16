@@ -4,7 +4,7 @@
 
 ## Current scope
 
-Transport and request encoding are implemented. `handle_msg` routes reply codes 0–12 through the handler array. Each `_msg(Message&)` function decodes its payload and calls the corresponding editable handler without the `_msg` suffix. The header declares application event handlers but provides no default definitions. Define the declared handlers in your application, giving unused events empty bodies. `terminal.cpp` shows a complete example with printing handlers. Define application handlers in one source file; the header's helper functions and shared globals are inline, so including it in multiple source files does not create duplicate definitions.
+Transport and request encoding are implemented. `handle_msg` routes reply codes 0–38 through the handler array. Codes are grouped by operation: account operations 1–14, buy 15–23, sell 24–32, cancel buy 33–35, and cancel sell 36–38; code 0 reports invalid commands. Each `_msg(Message&)` function decodes its payload and calls the corresponding editable handler without the `_msg` suffix. The header declares application event handlers but provides no default definitions. Define the declared handlers in your application, giving unused events empty bodies. `terminal.cpp` shows a complete example with printing handlers. Define application handlers in one source file; the header's helper functions and shared globals are inline, so including it in multiple source files does not create duplicate definitions.
 
 The terminal and buy/cancel bot example use the current header-only API. The bot supplies its own event handlers, places one buy with an explicit ID and cancels any resting remainder. Register and fund its account beforehand.
 
@@ -14,7 +14,7 @@ The header starts no threads. Run `io.run()` for TCP callbacks and `market_io.ru
 
 Public functions use `asio::dispatch`: calls from their owning context execute immediately; calls from another thread, including before `run()` starts, queue the operation. Arguments are captured by value. TCP queue access and socket operations happen on the owning thread. There are no separate `post_` functions.
 
-`open_session()` connects to `IP_ADDRESS:PORT` on the TCP context and starts reading replies. The connection attempt itself is synchronous. A failed connection leaves the session inactive. `close_session()` closes TCP and cancels pending operations; it does not close the market socket. Buffers remain alive until cancellation callbacks finish, and reopening is ignored while those callbacks are pending. If a context's `run()` has returned, call its `restart()` before running it again. Dispatch does not start or restart an event loop.
+`open_session()` connects to the cached `server_endpoint` on the TCP context and starts reading replies. The connection attempt itself is synchronous. A failed connection leaves the session inactive. `close_session()` closes TCP and cancels pending operations; it does not close the market socket. Buffers remain alive until cancellation callbacks finish, and reopening is ignored while those callbacks are pending. If a context's `run()` has returned, call its `restart()` before running it again. Dispatch does not start or restart an event loop. `server_endpoint` initially uses `IP_ADDRESS:PORT`; configure it before starting the context when overriding the address or port. The terminal sets it from its command-line options.
 
 ## Writes and request helpers
 
@@ -34,23 +34,27 @@ cancel_sell(original_request_id);
 
 Each helper constructs a local 16-byte message on the TCP context. The caller supplies buy/sell request IDs and uses the same ID when cancelling. The client does not allocate IDs or maintain an order map. Password encoding copies seven bytes from the supplied integer. Integer fields follow the server's native byte order; client and server must use the same byte order.
 
-Order reply handlers receive `(request_id, price, quantity)`. Failed cancellation handlers receive only `request_id`; the server does not provide meaningful price/quantity fields for those failures. Generic success, failure, and server-error handlers take no arguments, since those reply codes cover several operations with no common payload. They contain no reliable operation identifier, so the application must track its outstanding requests.
+Buy/sell reply handlers receive `(request_id, price, quantity)`. Each failure reason has its own handler, such as `handle_buy_invalid_price` or `handle_sell_insufficient_shares`. Failed cancellation handlers receive only `request_id`; successful cancellations also receive price and remaining quantity. Registration/login handlers receive the numeric `user_id`, deposit handlers receive the 64-bit `amount`, and logout handlers take no arguments. `handle_invalid_command(Message&)` receives the raw echoed message. Password bytes are not passed to the decoded application handlers.
 
 ```cpp
-void handle_fill_buy(std::uint32_t request_id,
-                     std::uint32_t price,
-                     std::uint32_t quantity);
-void handle_cancel_buy_failure(std::uint32_t request_id);
+void handle_buy_filled(std::uint32_t request_id,
+                       std::uint32_t price,
+                       std::uint32_t quantity);
+void handle_cancel_buy_invalid_request_id_failure(std::uint32_t request_id);
+void handle_login_success(std::uint64_t user_id);
+void handle_deposit_cash_success(std::uint64_t amount);
 void handle_trade(std::uint32_t sequence,
                   std::uint32_t price,
                   std::uint32_t quantity);
 ```
 
+The full reply-code table is in the [wire protocol](../README.md#wire-protocol). Earlier client handlers for generic success/failure and the older reply numbers must be updated to this API.
+
 Edit the handler bodies to update application state, print messages, or trigger a strategy. No order history, trade history, or error-reporting policy is imposed.
 
 ## Public trade reception
 
-`open_market()` opens a UDP socket, enables address reuse, binds `ANNOUNCE_PORT`, and joins `ANNOUNCE_IP_ADDRESS` on `ANNOUNCE_INTERFACE`. These constants default to the existing local multicast feed. `read_market_msg_loop()` receives directly into the 16-byte `market_read_buffer` and passes successful receives to `handle_market_msg`, which decodes sequence, price and quantity and calls `handle_trade`. It assumes trusted participants sending valid 16-byte datagrams, so it does not validate their size. The multicast feed does not authenticate senders; the network is assumed to prevent malicious participants from injecting forged announcements. Receive errors close the market socket. Sequence-gap handling is left to `handle_trade`.
+`open_market()` opens a UDP socket, enables address reuse, binds `ANNOUNCE_PORT`, and joins `ANNOUNCE_IP_ADDRESS` on `ANNOUNCE_INTERFACE`. These constants default to the existing local multicast feed. `read_market_msg_loop()` receives directly into the 16-byte `market_read_buffer` and passes successful receives to `handle_market_msg`, which ignores bytes 0–3, decodes sequence, price and quantity and calls `handle_trade`. The server reuses private fill messages for announcements, so byte 0 is not a market event discriminator. It assumes trusted participants sending valid 16-byte datagrams, so it does not validate their size. The multicast feed does not authenticate senders; the network is assumed to prevent malicious participants from injecting forged announcements. Receive errors close the market socket. Sequence-gap handling is left to `handle_trade`.
 
 The market socket uses its own `market_io` context. For separate TCP and market threads, queue both opens before starting their loops:
 

@@ -84,11 +84,7 @@ void execute(const std::vector<std::string>& words) {
     }
 }
 
-// The terminal decides how to display events. The reusable client has no console output.
-void handle_success() { print_line("Reply success"); }
-void handle_failure() { print_line("Reply failure"); }
-void handle_server_error() { print_line("Reply server_error"); }
-
+// The terminal decides how to display decoded client events.
 void print_order_reply(const std::string& name, std::uint32_t request_id,
                        std::uint32_t price, std::uint32_t quantity) {
     std::ostringstream output;
@@ -97,44 +93,160 @@ void print_order_reply(const std::string& name, std::uint32_t request_id,
     print_line(output.str());
 }
 
-void handle_reject_buy(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("reject_buy", request_id, price, quantity);
+void handle_invalid_command(Message&) {
+    print_line("Reply invalid_command");
 }
 
-void handle_reject_sell(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("reject_sell", request_id, price, quantity);
+void handle_open_account_success(std::uint64_t user_id) {
+    print_line("Reply open_account_success user_id=" + std::to_string(user_id));
 }
 
-void handle_fill_buy(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("fill_buy", request_id, price, quantity);
+void handle_open_account_failure(std::uint64_t user_id) {
+    print_line("Reply open_account_failure user_id=" + std::to_string(user_id));
 }
 
-void handle_fill_sell(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("fill_sell", request_id, price, quantity);
+void handle_open_account_server_error(std::uint64_t user_id) {
+    print_line("Reply open_account_server_error user_id=" + std::to_string(user_id));
 }
 
-void handle_buy_order_in_book(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("buy_resting", request_id, price, quantity);
+void handle_login_success(std::uint64_t user_id) {
+    print_line("Reply login_success user_id=" + std::to_string(user_id));
 }
 
-void handle_sell_order_in_book(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
-    print_order_reply("sell_resting", request_id, price, quantity);
+void handle_login_user_already_logged_in_failure(std::uint64_t user_id) {
+    print_line("Reply login_user_already_logged_in_failure user_id=" + std::to_string(user_id));
+}
+
+void handle_login_user_not_found_failure(std::uint64_t user_id) {
+    print_line("Reply login_user_not_found_failure user_id=" + std::to_string(user_id));
+}
+
+void handle_login_incorrect_password_failure(std::uint64_t user_id) {
+    print_line("Reply login_incorrect_password_failure user_id=" + std::to_string(user_id));
+}
+
+void handle_login_user_already_logged_in_elsewhere_failure(std::uint64_t user_id) {
+    print_line("Reply login_user_already_logged_in_elsewhere_failure user_id=" + std::to_string(user_id));
+}
+
+void handle_logout_success() {
+    print_line("Reply logout_success");
+}
+
+void handle_logout_failure() {
+    print_line("Reply logout_failure");
+}
+
+void handle_deposit_cash_success(std::uint64_t amount) {
+    print_line("Reply deposit_cash_success amount=" + std::to_string(amount));
+}
+
+void handle_deposit_cash_failure(std::uint64_t amount) {
+    print_line("Reply deposit_cash_failure amount=" + std::to_string(amount));
+}
+
+void handle_deposit_shares_success(std::uint64_t amount) {
+    print_line("Reply deposit_shares_success amount=" + std::to_string(amount));
+}
+
+void handle_deposit_shares_failure(std::uint64_t amount) {
+    print_line("Reply deposit_shares_failure amount=" + std::to_string(amount));
+}
+
+void handle_buy_not_logged_in(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("buy_not_logged_in", request_id, price, quantity);
+}
+
+void handle_buy_invalid_price(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("buy_invalid_price", request_id, price, quantity);
+}
+
+void handle_buy_invalid_quantity(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("buy_invalid_quantity", request_id, price, quantity);
+}
+
+void handle_buy_insufficient_funds(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("buy_insufficient_funds", request_id, price, quantity);
+}
+
+void handle_buy_invalid_request_id(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("buy_invalid_request_id", request_id, price, quantity);
+}
+
+void handle_buy_rejected(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("buy_rejected", request_id, price, quantity);
+}
+
+void handle_buy_filled(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("buy_filled", request_id, price, quantity);
+}
+
+void handle_buy_server_error(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("buy_server_error", request_id, price, quantity);
+}
+
+void handle_buy_stored(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("buy_stored", request_id, price, quantity);
+}
+
+void handle_sell_not_logged_in(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("sell_not_logged_in", request_id, price, quantity);
+}
+
+void handle_sell_invalid_price(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("sell_invalid_price", request_id, price, quantity);
+}
+
+void handle_sell_invalid_quantity(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("sell_invalid_quantity", request_id, price, quantity);
+}
+
+void handle_sell_insufficient_shares(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("sell_insufficient_shares", request_id, price, quantity);
+}
+
+void handle_sell_invalid_request_id(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("sell_invalid_request_id", request_id, price, quantity);
+}
+
+void handle_sell_rejected(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("sell_rejected", request_id, price, quantity);
+}
+
+void handle_sell_filled(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("sell_filled", request_id, price, quantity);
+}
+
+void handle_sell_server_error(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("sell_server_error", request_id, price, quantity);
+}
+
+void handle_sell_stored(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
+    print_order_reply("sell_stored", request_id, price, quantity);
 }
 
 void handle_cancel_buy_success(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
     print_order_reply("cancel_buy_success", request_id, price, quantity);
 }
 
+void handle_cancel_buy_not_logged_in_failure(std::uint32_t request_id) {
+    print_line("Reply cancel_buy_not_logged_in_failure request=" + std::to_string(request_id));
+}
+
+void handle_cancel_buy_invalid_request_id_failure(std::uint32_t request_id) {
+    print_line("Reply cancel_buy_invalid_request_id_failure request=" + std::to_string(request_id));
+}
+
 void handle_cancel_sell_success(std::uint32_t request_id, std::uint32_t price, std::uint32_t quantity) {
     print_order_reply("cancel_sell_success", request_id, price, quantity);
 }
 
-void handle_cancel_buy_failure(std::uint32_t request_id) {
-    print_line("Reply cancel_buy_failure request=" + std::to_string(request_id));
+void handle_cancel_sell_not_logged_in_failure(std::uint32_t request_id) {
+    print_line("Reply cancel_sell_not_logged_in_failure request=" + std::to_string(request_id));
 }
 
-void handle_cancel_sell_failure(std::uint32_t request_id) {
-    print_line("Reply cancel_sell_failure request=" + std::to_string(request_id));
+void handle_cancel_sell_invalid_request_id_failure(std::uint32_t request_id) {
+    print_line("Reply cancel_sell_invalid_request_id_failure request=" + std::to_string(request_id));
 }
 
 void handle_trade(std::uint32_t sequence, std::uint32_t price, std::uint32_t quantity) {
@@ -156,6 +268,7 @@ int main(int argc, char* argv[]) {
             IP_ADDRESS = argv[1];
         }
         PORT = static_cast<std::uint32_t>(port);
+        server_endpoint = tcp::endpoint(asio::ip::make_address(IP_ADDRESS), PORT);
         auto work = asio::make_work_guard(io);
         auto market_work = asio::make_work_guard(market_io);
         open_session();

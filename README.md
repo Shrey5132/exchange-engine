@@ -75,7 +75,7 @@ Matching and socket callbacks therefore share a thread; there is no engine task 
 
 The best-price bitmap selects a nonempty price level. Orders at that level form a doubly linked FIFO list. `head_idx` and `tail_idx` define the list boundaries; pointers beyond either boundary may be stale. Active orders are indexed by side and `(account index, client request ID)` for cancellation.
 
-Trade announcements use UDP multicast group `239.255.0.1` on port `9001`. Each 16-byte event has type 0 at byte 0, a 32-bit sequence at bytes 4–7, execution price at bytes 8–11, and executed quantity at bytes 12–15, using the same native byte order as TCP. The sequence starts at zero on server startup and wraps after 32 bits. Both matching directions generate one event per match, including matches involving an offline resting-order owner.
+Trade announcements use UDP multicast group `239.255.0.1` on port `9001`. Each 16-byte event carries a 32-bit sequence at bytes 4–7, execution price at bytes 8–11, and executed quantity at bytes 12–15, using the same native byte order as TCP. Receivers ignore bytes 0–3. The server reuses a private fill message, so byte 0 can contain either fill code; it does not identify the trade direction. The sequence starts at zero on server startup and wraps after 32 bits. Both matching directions generate one event per match, including matches involving an offline resting-order owner.
 
 The sender retains at most 1,000 announcements, including the one in flight. When full, it drops newly arriving events; the sequence still advances for dropped events, allowing receivers to detect gaps when a later event arrives. Send errors are logged and not retried; successful local sends do not confirm delivery to receivers. Listeners independently join the multicast group; TCP login does not subscribe a client to market data.
 
@@ -117,32 +117,74 @@ Order request IDs must be unique among an account's currently resting orders on 
 
 | Reply | Type | Meaning |
 | --- | --- | --- |
-| Success | 0 | Generic command success |
-| Failure | 1 | Command rejected without business-state changes |
-| Server error | 2 | Capacity or server-side rejection |
-| Rejected buy remainder | 3 | Self-trade prevention; limit price and rejected quantity |
-| Rejected sell remainder | 4 | Same policy for a sell |
-| Buy fill | 5 | Execution price and executed quantity |
-| Sell fill | 6 | Execution price and executed quantity |
-| Buy resting | 7 | Limit price and remaining quantity |
-| Sell resting | 8 | Limit price and remaining quantity |
-| Cancel buy failure | 9 | No matching active buy order, or not logged in |
-| Cancel buy success | 10 | Cancelled order's price and remaining quantity |
-| Cancel sell failure | 11 | No matching active sell order, or not logged in |
-| Cancel sell success | 12 | Cancelled order's price and remaining quantity |
+| Invalid command | 0 | Unrecognized command type |
+| Open account success | 1 | Account created |
+| Open account failure | 2 | User ID already exists |
+| Open account server error | 3 | Account capacity reached |
+| Login success | 4 | Session authenticated |
+| Login already logged in | 5 | This session already has an account |
+| Login user not found | 6 | Unknown user ID |
+| Login incorrect password | 7 | Password does not match |
+| Login already logged in elsewhere | 8 | Account has another active session |
+| Logout success | 9 | Account detached from session |
+| Logout failure | 10 | Session is not logged in |
+| Deposit cash success | 11 | Cash credited |
+| Deposit cash failure | 12 | Session is not logged in |
+| Deposit shares success | 13 | Shares credited |
+| Deposit shares failure | 14 | Session is not logged in |
+| Buy not logged in | 15 | Session is not logged in |
+| Buy invalid price | 16 | Price outside supported range |
+| Buy invalid quantity | 17 | Quantity is zero |
+| Buy insufficient funds | 18 | Insufficient available balance |
+| Buy invalid request id | 19 | Same-side resting order already uses this ID |
+| Buy rejected | 20 | Self-trade prevention rejects the incoming remainder |
+| Buy filled | 21 | Execution price and executed quantity |
+| Buy server error | 22 | No free node for the unfilled remainder |
+| Buy stored | 23 | Limit price and remaining quantity placed in book |
+| Sell not logged in | 24 | Session is not logged in |
+| Sell invalid price | 25 | Price outside supported range |
+| Sell invalid quantity | 26 | Quantity is zero |
+| Sell insufficient shares | 27 | Insufficient available shares |
+| Sell invalid request id | 28 | Same-side resting order already uses this ID |
+| Sell rejected | 29 | Self-trade prevention rejects the incoming remainder |
+| Sell filled | 30 | Execution price and executed quantity |
+| Sell server error | 31 | No free node for the unfilled remainder |
+| Sell stored | 32 | Limit price and remaining quantity placed in book |
+| Cancel buy success | 33 | Cancelled order's price and remaining quantity |
+| Cancel buy not logged in failure | 34 | Session is not logged in |
+| Cancel buy invalid request id failure | 35 | No matching resting order for this account and side |
+| Cancel sell success | 36 | Cancelled order's price and remaining quantity |
+| Cancel sell not logged in failure | 37 | Session is not logged in |
+| Cancel sell invalid request id failure | 38 | No matching resting order for this account and side |
 
-Order-related replies retain the request ID at bytes 4–7. Price and quantity, where present, occupy bytes 8–11 and 12–15. Generic authentication/deposit replies contain only the type and zeros. Order rejections generally echo the request fields. A fill is sent per matched resting order to each connected participant. Fully filled incoming orders finish with their last fill; there is no extra success message. Offline notifications are skipped and are not replayed.
+Account, authentication, deposit and invalid-command replies echo the request with only byte 0 changed. Registration/login replies therefore retain the numeric user ID and password bytes; deposit replies retain the amount. Zero deposits succeed without changing holdings.
+
+Order replies retain the request ID at bytes 4–7. Price and quantity, where present, occupy bytes 8–11 and 12–15. Validation failures echo the request fields. Self-trade and capacity rejections report the limit price and rejected remainder, which is refunded; any earlier fills stand. Successful cancellations report the cancelled limit price and remaining quantity. Failed cancellations provide only the original request ID. Bytes 1–3 are unused and must be ignored.
+
+A fill is sent per matched resting order to each connected participant. Fully filled incoming orders finish with their last fill; there is no extra success message. Offline notifications are skipped and are not replayed. Reply codes are grouped by operation: account operations 1–14, buy 15–23, sell 24–32, cancel buy 33–35, and cancel sell 36–38; code 0 reports invalid commands. This numbering replaces the earlier interleaved buy/sell codes; clients must use the updated definitions. Command codes and payload layouts are unchanged.
 
 The packing helpers in `tests/test_network_support.py` define the message layout; `tests/test_server.py` shows example conversations with the server.
 
-Seven suites (`matching`, `cancel_replies`, `announce`, `end_to_end`, `accept_reset`, `client`, and `client_core`) contain 85 scenarios. Announcement checks cover bounded-queue overflow, buffer lifetime, both matching directions, and multiple multicast subscribers. Client checks exercise terminal and bot processes, explicit request IDs, authentication, both cancellation sides, idle fill delivery, multicast reception, dispatch behavior and shutdown. Sequence interpretation and error-reporting policy remain application responsibilities. CI runs the tests and launcher checks in normal and sanitizer builds on Windows, macOS, and Linux.
+Seven suites (`matching`, `cancel_replies`, `announce`, `end_to_end`, `accept_reset`, `client`, and `client_core`) contain 94 scenarios. Announcement checks cover bounded-queue overflow, buffer lifetime, both matching directions, offline resting-order owners, and multiple multicast subscribers. Client checks exercise terminal and bot processes, explicit request IDs, authentication, both cancellation sides, idle fill delivery, multicast reception, dispatch behavior and shutdown. Sequence interpretation and error-reporting policy remain application responsibilities. CI runs the tests and launcher checks in normal and sanitizer builds on Windows, macOS, and Linux.
+
+## Handler latency benchmarks
+
+Run `python project.py benchmark` for the Release-mode handler benchmarks, or
+`python project.py benchmark --verify --sanitize` for untimed workload validation.
+Results include per-run percentiles and machine/build metadata. These measure
+`handle_msg()` including reply/announcement initiation, not client round-trip time
+or asynchronous write completion. See [methodology and workloads](benchmarks/README.md).
+The [initial Apple M4 baseline](benchmarks/results/2026-12-15-apple-m4/README.md)
+includes the full results and per-run variability for the earlier server revision, before these reply-code and order-allocation changes. It is not a measurement of the current server.
+The benchmark's 31 workloads also have a separate untimed CTest verification;
+CI does not enforce machine-dependent latency thresholds.
 
 ## Current limits
 
 - One instrument; limit orders only; the market-data feed reports trades, with no quotes or order-book updates, persistence, or account/order snapshot endpoint.
 - Prices from 1 to 99,999 cents; positive 32-bit quantities; 64-bit account balances and share holdings.
 - Up to 10,000 accounts, 1,000 sessions, and 100,000 resting orders per side.
-- A full order pool rejects new orders on that side even if they could immediately fill.
+- A full order pool still permits immediate matching. Only an unfilled remainder that needs a node is rejected and refunded; earlier fills stand.
 - Trying to enqueue a reply when 100 messages are already queued causes disconnection. One large sweep can trigger this even for a client that reads promptly, because matching finishes before write callbacks resume. Settlement continues after disconnection.
 - Credentials are numeric values transmitted without encryption and stored directly in memory. Deposits are trusted simulation inputs, with bounded amounts assumed. This is a local simulation, not a production exchange or secure account service.
 

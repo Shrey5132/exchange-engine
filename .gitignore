@@ -5,6 +5,7 @@
 /trade_receiver
 /terminal
 /buy_cancel_bot
+/handler_latency
 /test_matching
 /test_cancel_replies
 /test_announce

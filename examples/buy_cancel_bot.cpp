@@ -15,30 +15,86 @@ int status = 1;
 asio::steady_timer deadline(io);
 
 void finish() { deadline.cancel(); close_session(); }
-void handle_success() { buy(order_id, order_price, remaining_quantity); }
-void handle_failure() { std::cerr << "Request failed\n"; finish(); }
-void handle_server_error() { std::cerr << "Server error\n"; finish(); }
-void handle_fill_buy(std::uint32_t id, std::uint32_t, std::uint32_t quantity) {
-    std::cout << "buy_fill request=" << id << std::endl;
-    if (id != order_id) return;
+void handle_invalid_command(Message&) {
+    std::cerr << "invalid_command\n"; finish();
+}
+void handle_open_account_success(std::uint64_t) {}
+void handle_open_account_failure(std::uint64_t) {}
+void handle_open_account_server_error(std::uint64_t) {}
+void handle_login_success(std::uint64_t) {
+    buy(order_id, order_price, remaining_quantity);
+}
+void handle_login_user_already_logged_in_failure(std::uint64_t) {
+    std::cerr << "login_user_already_logged_in_failure\n"; finish();
+}
+void handle_login_user_not_found_failure(std::uint64_t) {
+    std::cerr << "login_user_not_found_failure\n"; finish();
+}
+void handle_login_incorrect_password_failure(std::uint64_t) {
+    std::cerr << "login_incorrect_password_failure\n"; finish();
+}
+void handle_login_user_already_logged_in_elsewhere_failure(std::uint64_t) {
+    std::cerr << "login_user_already_logged_in_elsewhere_failure\n"; finish();
+}
+void handle_logout_success() {}
+void handle_logout_failure() {}
+void handle_deposit_cash_success(std::uint64_t) {}
+void handle_deposit_cash_failure(std::uint64_t) {}
+void handle_deposit_shares_success(std::uint64_t) {}
+void handle_deposit_shares_failure(std::uint64_t) {}
+void handle_buy_not_logged_in(std::uint32_t, std::uint32_t, std::uint32_t) {
+    std::cerr << "buy_not_logged_in\n"; finish();
+}
+void handle_buy_invalid_price(std::uint32_t, std::uint32_t, std::uint32_t) {
+    std::cerr << "buy_invalid_price\n"; finish();
+}
+void handle_buy_invalid_quantity(std::uint32_t, std::uint32_t, std::uint32_t) {
+    std::cerr << "buy_invalid_quantity\n"; finish();
+}
+void handle_buy_insufficient_funds(std::uint32_t, std::uint32_t, std::uint32_t) {
+    std::cerr << "buy_insufficient_funds\n"; finish();
+}
+void handle_buy_invalid_request_id(std::uint32_t, std::uint32_t, std::uint32_t) {
+    std::cerr << "buy_invalid_request_id\n"; finish();
+}
+void handle_buy_rejected(std::uint32_t, std::uint32_t, std::uint32_t) {
+    std::cerr << "buy_rejected\n"; finish();
+}
+void handle_buy_filled(std::uint32_t request_id, std::uint32_t, std::uint32_t quantity) {
+    std::cout << "buy_filled request=" << request_id << std::endl;
+    if (request_id != order_id) return;
     remaining_quantity -= quantity;
     if (remaining_quantity == 0) { status = 0; finish(); }
 }
-void handle_buy_order_in_book(std::uint32_t id, std::uint32_t, std::uint32_t) {
-    std::cout << "buy_resting request=" << id << std::endl;
-    if (id == order_id) cancel_buy(id);
+void handle_buy_server_error(std::uint32_t, std::uint32_t, std::uint32_t) {
+    std::cerr << "buy_server_error\n"; finish();
 }
-void handle_cancel_buy_success(std::uint32_t id, std::uint32_t, std::uint32_t) {
-    std::cout << "cancel_buy_success request=" << id << std::endl;
-    if (id == order_id) { status = 0; finish(); }
+void handle_buy_stored(std::uint32_t request_id, std::uint32_t, std::uint32_t) {
+    std::cout << "buy_stored request=" << request_id << std::endl;
+    if (request_id == order_id) cancel_buy(request_id);
 }
-void handle_reject_buy(std::uint32_t, std::uint32_t, std::uint32_t) { finish(); }
-void handle_reject_sell(std::uint32_t, std::uint32_t, std::uint32_t) {}
-void handle_fill_sell(std::uint32_t, std::uint32_t, std::uint32_t) {}
-void handle_sell_order_in_book(std::uint32_t, std::uint32_t, std::uint32_t) {}
-void handle_cancel_buy_failure(std::uint32_t) { finish(); }
-void handle_cancel_sell_failure(std::uint32_t) {}
+void handle_sell_not_logged_in(std::uint32_t, std::uint32_t, std::uint32_t) {}
+void handle_sell_invalid_price(std::uint32_t, std::uint32_t, std::uint32_t) {}
+void handle_sell_invalid_quantity(std::uint32_t, std::uint32_t, std::uint32_t) {}
+void handle_sell_insufficient_shares(std::uint32_t, std::uint32_t, std::uint32_t) {}
+void handle_sell_invalid_request_id(std::uint32_t, std::uint32_t, std::uint32_t) {}
+void handle_sell_rejected(std::uint32_t, std::uint32_t, std::uint32_t) {}
+void handle_sell_filled(std::uint32_t, std::uint32_t, std::uint32_t) {}
+void handle_sell_server_error(std::uint32_t, std::uint32_t, std::uint32_t) {}
+void handle_sell_stored(std::uint32_t, std::uint32_t, std::uint32_t) {}
+void handle_cancel_buy_success(std::uint32_t request_id, std::uint32_t, std::uint32_t) {
+    std::cout << "cancel_buy_success request=" << request_id << std::endl;
+    if (request_id == order_id) { status = 0; finish(); }
+}
+void handle_cancel_buy_not_logged_in_failure(std::uint32_t) {
+    std::cerr << "cancel_buy_not_logged_in_failure\n"; finish();
+}
+void handle_cancel_buy_invalid_request_id_failure(std::uint32_t) {
+    std::cerr << "cancel_buy_invalid_request_id_failure\n"; finish();
+}
 void handle_cancel_sell_success(std::uint32_t, std::uint32_t, std::uint32_t) {}
+void handle_cancel_sell_not_logged_in_failure(std::uint32_t) {}
+void handle_cancel_sell_invalid_request_id_failure(std::uint32_t) {}
 void handle_trade(std::uint32_t, std::uint32_t, std::uint32_t) {}
 
 std::uint64_t parse_number(const std::string& text, std::uint64_t maximum) {

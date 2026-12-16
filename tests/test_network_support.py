@@ -33,19 +33,49 @@ SELL_COMMAND = 6
 CANCEL_BUY_COMMAND = 7
 CANCEL_SELL_COMMAND = 8
 
-SUCCESS_CODE = 0
-FAILURE_CODE = 1
-SERVER_ERROR_CODE = 2
-REJECT_BUY_CODE = 3
-REJECT_SELL_CODE = 4
-FILL_BUY_CODE = 5
-FILL_SELL_CODE = 6
-BUY_ORDER_IN_BOOK_CODE = 7
-SELL_ORDER_IN_BOOK_CODE = 8
-CANCEL_BUY_FAILURE_CODE = 9
-CANCEL_BUY_SUCCESS_CODE = 10
-CANCEL_SELL_FAILURE_CODE = 11
-CANCEL_SELL_SUCCESS_CODE = 12
+INVALID_COMMAND_CODE = 0
+OPEN_ACCOUNT_SUCCESS_CODE = 1
+OPEN_ACCOUNT_FAILURE_CODE = 2
+OPEN_ACCOUNT_SERVER_ERROR_CODE = 3
+LOGIN_SUCCESS_CODE = 4
+LOGIN_USER_ALREADY_LOGGED_IN_FAILURE_CODE = 5
+LOGIN_USER_NOT_FOUND_FAILURE_CODE = 6
+LOGIN_INCORRECT_PASSWORD_FAILURE_CODE = 7
+LOGIN_USER_ALREADY_LOGGED_IN_ELSEWHERE_FAILURE_CODE = 8
+LOGOUT_SUCCESS_CODE = 9
+LOGOUT_FAILURE_CODE = 10
+DEPOSIT_CASH_SUCCESS_CODE = 11
+DEPOSIT_CASH_FAILURE_CODE = 12
+DEPOSIT_SHARES_SUCCESS_CODE = 13
+DEPOSIT_SHARES_FAILURE_CODE = 14
+
+BUY_NOT_LOGGED_IN_CODE = 15
+BUY_INVALID_PRICE_CODE = 16
+BUY_INVALID_QUANTITY_CODE = 17
+BUY_INSUFFICIENT_FUNDS_CODE = 18
+BUY_INVALID_REQUEST_ID_CODE = 19
+BUY_REJECTED_CODE = 20
+BUY_FILLED_CODE = 21
+BUY_SERVER_ERROR_CODE = 22
+BUY_STORED_CODE = 23
+
+SELL_NOT_LOGGED_IN_CODE = 24
+SELL_INVALID_PRICE_CODE = 25
+SELL_INVALID_QUANTITY_CODE = 26
+SELL_INSUFFICIENT_SHARES_CODE = 27
+SELL_INVALID_REQUEST_ID_CODE = 28
+SELL_REJECTED_CODE = 29
+SELL_FILLED_CODE = 30
+SELL_SERVER_ERROR_CODE = 31
+SELL_STORED_CODE = 32
+
+CANCEL_BUY_SUCCESS_CODE = 33
+CANCEL_BUY_NOT_LOGGED_IN_FAILURE_CODE = 34
+CANCEL_BUY_INVALID_REQUEST_ID_FAILURE_CODE = 35
+
+CANCEL_SELL_SUCCESS_CODE = 36
+CANCEL_SELL_NOT_LOGGED_IN_FAILURE_CODE = 37
+CANCEL_SELL_INVALID_REQUEST_ID_FAILURE_CODE = 38
 
 # Tests start the server locally, so Python and the server have the same byte order.
 # '=' means native byte order, standard field sizes, and no automatic padding.
@@ -139,6 +169,11 @@ def make_share_deposit_request(amount):
     return bytes([DEPOSIT_SHARES_COMMAND]) + bytes(7) + struct.pack(DEPOSIT_AMOUNT_FORMAT, amount)
 
 
+def reply_to(request, code):
+    """Account responses echo the complete request with only its type changed."""
+    return bytes([code]) + request[1:]
+
+
 def send_message(client, message):
     assert len(message) == 16, "send_message requires exactly one complete message"
     client.sendall(message)
@@ -157,7 +192,12 @@ def receive_reply(client):
 
 def check_reply(client, expected_reply):
     actual_reply = receive_reply(client)
-    assert actual_reply == expected_reply, (
+    # Order bytes 1-3 are unused; new fill messages do not initialize padding.
+    if expected_reply[0] >= BUY_NOT_LOGGED_IN_CODE:
+        equal = actual_reply[0] == expected_reply[0] and actual_reply[4:] == expected_reply[4:]
+    else:
+        equal = actual_reply == expected_reply
+    assert equal, (
         "Reply mismatch:\n"
         f"  expected (type, request_id, price, quantity): {struct.unpack(ORDER_MESSAGE_FORMAT, expected_reply)}\n"
         f"  actual   (type, request_id, price, quantity): {struct.unpack(ORDER_MESSAGE_FORMAT, actual_reply)}\n"
@@ -176,21 +216,21 @@ def check_no_reply_yet(client):
 def register_and_login(client, user_id):
     """Setup helper: register an account, then authenticate this connection."""
     send_message(client, make_register_request(user_id))
-    check_reply(client, make_order_message(SUCCESS_CODE))
+    check_reply(client, reply_to(make_register_request(user_id), OPEN_ACCOUNT_SUCCESS_CODE))
     send_message(client, make_login_request(user_id))
-    check_reply(client, make_order_message(SUCCESS_CODE))
+    check_reply(client, reply_to(make_login_request(user_id), LOGIN_SUCCESS_CODE))
 
 
 def deposit_cash(client, amount):
     """Setup helper: send a cash deposit and require its success reply."""
     send_message(client, make_cash_deposit_request(amount))
-    check_reply(client, make_order_message(SUCCESS_CODE))
+    check_reply(client, reply_to(make_cash_deposit_request(amount), DEPOSIT_CASH_SUCCESS_CODE))
 
 
 def deposit_shares(client, amount):
     """Setup helper: send a share deposit and require its success reply."""
     send_message(client, make_share_deposit_request(amount))
-    check_reply(client, make_order_message(SUCCESS_CODE))
+    check_reply(client, reply_to(make_share_deposit_request(amount), DEPOSIT_SHARES_SUCCESS_CODE))
 
 
 def login_after_disconnect(client, user_id):
@@ -199,11 +239,9 @@ def login_after_disconnect(client, user_id):
     for attempt in range(100):
         send_message(client, make_login_request(user_id))
         reply = receive_reply(client)
-        if reply == make_order_message(SUCCESS_CODE):
+        if reply == reply_to(make_login_request(user_id), LOGIN_SUCCESS_CODE):
             return
-        assert reply == make_order_message(
-            FAILURE_CODE
-        ), "Unexpected reply while waiting for account release"
+        assert reply == reply_to(make_login_request(user_id), LOGIN_USER_ALREADY_LOGGED_IN_ELSEWHERE_FAILURE_CODE), "Unexpected reply while waiting for account release"
         time.sleep(0.01)
     raise AssertionError("Account remained logged in after its connection closed")
 
