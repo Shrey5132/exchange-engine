@@ -384,7 +384,8 @@ void test_read_loop_waits_for_full_replies_and_decodes_fields() {
     Peer peer;
     const auto previous_count = replies_received;
     peer.connection.non_blocking(false);
-    Message reply = order_message(BUY_FILLED_CODE, 12, 100, 3);
+    // Buy-fill reply code from the wire protocol, independent of client constants.
+    Message reply = order_message(21, 12, 100, 3);
     asio::write(peer.connection, asio::buffer(reply.data(), 7));
     io.poll();
     check(replies_received == previous_count && pending == 1, "Partial reply must not invoke the handler");
