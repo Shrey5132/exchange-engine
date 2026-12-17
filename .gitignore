@@ -5,6 +5,7 @@
 /terminal
 /handler_latency
 /roundtrip_latency
+/load_latency
 /test_matching
 /test_cancel_replies
 /test_announce

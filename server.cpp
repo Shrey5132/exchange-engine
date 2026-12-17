@@ -3,10 +3,10 @@ improvements to test:
     - TCP read buffer increase size (via some option)
     - TCP acting as a buffer vs SPSC queue + engine thread
     - batch read and writes
-    - std::queue vs boost::circular_buffer for write_buffers
+    - std::deque vs boost::circular_buffer for write_buffers
     - std::unordered_map vs absl::flat_hash_map for user_id_to_account_idx
     - std::unordered_map vs absl::flat_hash_map for order_id_to_idx
-    - ensure no hot path memory allocations (stuff like queue, unordered_map and socket may be causing)
+    - ensure no hot path memory allocations (stuff like deque, unordered_map and socket may be causing)
     - packing structs
     - one hash map for all price levels vs one hash map for each and every price level 
     (one overall hash map is probably better since orders are not distributed evenly among price levels, 
@@ -31,7 +31,7 @@ features left to add:
 #include <cstdint>
 #include <cstring>
 #include <iostream>
-#include <queue>
+#include <deque>
 #include <unordered_map>
 #include <vector>
 
@@ -63,6 +63,7 @@ constexpr std::uint32_t L1_SELL_BITMAP_SIZE = (MAX_SELL_PRICE_LEVELS + 63) / 64;
 constexpr std::uint32_t L2_BUY_BITMAP_SIZE = (L1_BUY_BITMAP_SIZE + 63) / 64;
 constexpr std::uint32_t L2_SELL_BITMAP_SIZE = (L1_SELL_BITMAP_SIZE + 63) / 64;
 
+constexpr std::uint32_t MAX_READ_BUFFERS = 64;
 constexpr std::uint32_t MAX_WRITE_BUFFERS = 1000;
 constexpr std::uint32_t MAX_ANNOUNCE_BUFFERS = 1000;
 
@@ -137,8 +138,9 @@ std::unordered_map<uint64_t, std::uint32_t> user_id_to_account_idx;
 
 struct ClientSession {
     tcp::socket sock = tcp::socket(io);
-    Message read_buffer;
-    std::queue<Message> write_buffers;
+    std::array<Message, MAX_READ_BUFFERS> read_buffers;
+    std::uint32_t read_used = 0;
+    boost::circular_buffer<Message> write_buffers{MAX_WRITE_BUFFERS};
     bool active = false;
     std::uint32_t pending = 0; // the number of pending callbacks in the session
     std::uint32_t account_idx = NULL_IDX;
@@ -234,8 +236,9 @@ void accept_client_loop() {
 void read_msg_loop(std::uint32_t session_idx) {
     ClientSession& s = sessions[session_idx];
     ++s.pending;
-    asio::async_read(s.sock, asio::buffer(s.read_buffer),
-        [session_idx](boost::system::error_code ec, std::uint32_t) {
+    auto* data = reinterpret_cast<std::uint8_t*>(s.read_buffers.data());
+    s.sock.async_read_some(asio::buffer(data + s.read_used, sizeof(s.read_buffers) - s.read_used),
+        [session_idx](boost::system::error_code ec, std::uint32_t bytes) {
             ClientSession& s = sessions[session_idx];
             --s.pending;
             if (!s.active) {
@@ -243,13 +246,21 @@ void read_msg_loop(std::uint32_t session_idx) {
                     release_session(session_idx);
                 return;
             }
-            if (ec) { 
-                close_session(session_idx); 
-                return; 
+            if (ec) {
+                close_session(session_idx);
+                return;
             }
-            handle_msg(session_idx, s.read_buffer);
-            if (s.active) 
-                read_msg_loop(session_idx);
+            std::uint32_t total = s.read_used + bytes;
+            std::uint32_t count = total / sizeof(Message);
+            for (std::size_t i = 0; i < count; ++i) {
+                handle_msg(session_idx, s.read_buffers[i]);
+                if (!s.active)
+                    return;
+            }
+            s.read_used = total % sizeof(Message);
+            auto* data = reinterpret_cast<std::uint8_t*>(s.read_buffers.data());
+            std::memmove(data, data + count * sizeof(Message), s.read_used);
+            read_msg_loop(session_idx);
         });
 }
 
@@ -257,11 +268,11 @@ void write_msg(std::uint32_t session_idx, const Message& msg) {
     ClientSession& s = sessions[session_idx];
     if (!s.active) 
         return;
-    if (s.write_buffers.size() == MAX_WRITE_BUFFERS) {
+    if (s.write_buffers.full()) {
         close_session(session_idx);
         return;
     }
-    s.write_buffers.push(msg);
+    s.write_buffers.push_back(msg);
     if (s.write_buffers.size() == 1) 
         write_msg_loop(session_idx);
 }
@@ -269,8 +280,15 @@ void write_msg(std::uint32_t session_idx, const Message& msg) {
 void write_msg_loop(std::uint32_t session_idx) {
     ClientSession& s = sessions[session_idx];
     ++s.pending;
-    asio::async_write(s.sock, asio::buffer(s.write_buffers.front()),
-        [session_idx](boost::system::error_code ec, std::uint32_t) {
+    std::uint32_t count = s.write_buffers.size();
+    auto first = s.write_buffers.array_one();
+    auto second = s.write_buffers.array_two();
+    std::array<asio::const_buffer, 2> buffers{
+        asio::buffer(first.first, first.second * sizeof(Message)),
+        asio::buffer(second.first, second.second * sizeof(Message))
+    };
+    asio::async_write(s.sock, buffers,
+        [session_idx, count](boost::system::error_code ec, std::uint32_t) {
             ClientSession& s = sessions[session_idx];
             --s.pending;
             if (!s.active) {
@@ -278,12 +296,13 @@ void write_msg_loop(std::uint32_t session_idx) {
                     release_session(session_idx);
                 return;
             }
-            if (ec) { 
-                close_session(session_idx); 
-                return; 
+            if (ec) {
+                close_session(session_idx);
+                return;
             }
-            s.write_buffers.pop();
-            if (!s.write_buffers.empty()) 
+            for (std::uint32_t i = 0; i < count; ++i)
+                s.write_buffers.pop_front();
+            if (!s.write_buffers.empty())
                 write_msg_loop(session_idx);
         });
 }
@@ -305,7 +324,8 @@ void close_session(std::uint32_t session_idx) {
 }
 
 void release_session(std::uint32_t session_idx) {
-    sessions[session_idx].write_buffers = std::queue<Message>(); // potential latency bottleneck, not tested yet
+    sessions[session_idx].write_buffers.clear();
+    sessions[session_idx].read_used = 0;
     free_session_slots.push_back(session_idx);
 }
 
@@ -321,7 +341,7 @@ void announce_msg(const Message& msg) {
 void announce_msg_loop() {
     announce_sock.async_send_to(
         asio::buffer(announce_buffers.front()), announce_endpoint,
-        [](boost::system::error_code ec, std::size_t) {
+        [](boost::system::error_code ec, std::uint32_t) {
             if (ec)
                 std::cout << "announcement failed: " << ec.message() << "\n";
             announce_buffers.pop_front();

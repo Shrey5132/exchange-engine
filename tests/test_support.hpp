@@ -54,7 +54,8 @@ void reset_server_state() {
         session.active = false;
         session.pending = 0;
         session.account_idx = NULL_IDX;
-        session.write_buffers = std::queue<Message>();
+        session.write_buffers.clear();
+        session.read_used = 0;
     }
 
     buy_orders.fill(OrderNode{});

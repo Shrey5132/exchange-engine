@@ -18,6 +18,7 @@ inline constexpr const char* ANNOUNCE_IP_ADDRESS = "239.255.0.1";
 inline constexpr std::uint32_t ANNOUNCE_PORT = 9001;
 inline constexpr const char* ANNOUNCE_INTERFACE = "127.0.0.1";
 
+inline constexpr std::uint32_t MAX_READ_BUFFERS = 64;
 inline constexpr std::uint32_t MAX_WRITE_BUFFERS = 1000;
 
 inline constexpr std::uint8_t OPEN_ACCOUNT_CODE = 0;
@@ -32,7 +33,8 @@ inline constexpr std::uint8_t CANCEL_SELL_CODE = 8;
 
 inline asio::io_context io;
 inline tcp::socket sock(io);
-inline Message read_buffer;
+inline std::array<Message, MAX_READ_BUFFERS> read_buffers;
+inline std::uint32_t read_used = 0;
 inline boost::circular_buffer<Message> write_buffers(MAX_WRITE_BUFFERS);
 inline bool active = false;
 inline std::uint32_t pending = 0;
@@ -159,6 +161,7 @@ inline void open_session() {
             return;
         }
         active = true;
+        read_used = 0;
         read_msg_loop();
     });
 }
@@ -176,8 +179,9 @@ inline void close_session() {
 
 inline void read_msg_loop() {
     ++pending;
-    asio::async_read(sock, asio::buffer(read_buffer),
-        [](boost::system::error_code ec, std::size_t) {
+    auto* data = reinterpret_cast<std::uint8_t*>(read_buffers.data());
+    sock.async_read_some(asio::buffer(data + read_used, sizeof(read_buffers) - read_used),
+        [](boost::system::error_code ec, std::uint32_t bytes) {
             --pending;
             if (!active) {
                 if (pending == 0)
@@ -188,9 +192,17 @@ inline void read_msg_loop() {
                 close_session();
                 return;
             }
-            handle_msg(read_buffer);
-            if (active)
-                read_msg_loop();
+            std::uint32_t total = read_used + bytes;
+            std::uint32_t count = total / sizeof(Message);
+            for (std::uint32_t i = 0; i < count; ++i) {
+                handle_msg(read_buffers[i]);
+                if (!active)
+                    return;
+            }
+            read_used = total % sizeof(Message);
+            auto* data = reinterpret_cast<std::uint8_t*>(read_buffers.data());
+            std::memmove(data, data + count * sizeof(Message), read_used);
+            read_msg_loop();
         });
 }
 
@@ -210,8 +222,15 @@ inline void write_msg(const Message& msg) {
 
 inline void write_msg_loop() {
     ++pending;
-    asio::async_write(sock, asio::buffer(write_buffers.front()),
-        [](boost::system::error_code ec, std::size_t) {
+    std::uint32_t count = write_buffers.size();
+    auto first = write_buffers.array_one();
+    auto second = write_buffers.array_two();
+    std::array<asio::const_buffer, 2> buffers{
+        asio::buffer(first.first, first.second * sizeof(Message)),
+        asio::buffer(second.first, second.second * sizeof(Message))
+    };
+    asio::async_write(sock, buffers,
+        [count](boost::system::error_code ec, std::uint32_t) {
             --pending;
             if (!active) {
                 if (pending == 0)
@@ -222,7 +241,8 @@ inline void write_msg_loop() {
                 close_session();
                 return;
             }
-            write_buffers.pop_front();
+            for (std::uint32_t i = 0; i < count; ++i)
+                write_buffers.pop_front();
             if (!write_buffers.empty())
                 write_msg_loop();
         });
@@ -347,7 +367,7 @@ inline void close_market() {
 inline void read_market_msg_loop() {
     market_pending = true;
     market_sock.async_receive(asio::buffer(market_read_buffer),
-        [](boost::system::error_code ec, std::size_t) {
+        [](boost::system::error_code ec, std::uint32_t) {
             market_pending = false;
             if (!market_active)
                 return;

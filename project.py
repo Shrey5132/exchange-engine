@@ -129,18 +129,103 @@ def environment_snapshot():
     return details
 
 
+
+def record_benchmarks(mode=None, rows=None, metadata=None):
+    """Keep one recorded dataset and Markdown report across all benchmark modes."""
+    directory = ROOT / "benchmarks"
+    csv_path = directory / "results.csv"
+    metadata_path = directory / "metadata.json"
+    with csv_path.open(newline="", encoding="utf-8") as file:
+        reader = csv.DictReader(file)
+        fields, combined = list(reader.fieldnames), list(reader)
+    recorded = json.loads(metadata_path.read_text(encoding="utf-8"))
+    if mode is not None:
+        combined = [row for row in combined if row["mode"] != mode]
+        combined += [dict(mode=mode, **row) for row in rows]
+        for row in combined:
+            for field in row:
+                if field not in fields:
+                    fields.append(field)
+        with csv_path.open("w", newline="", encoding="utf-8") as file:
+            writer = csv.DictWriter(file, fieldnames=fields, lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(combined)
+        recorded["runs"][mode] = metadata
+        recorded["recorded_date"] = metadata["finished_utc"][:10]
+        recorded["description"] = "Latest successful run per mode; see results.md for dates and boundaries."
+        metadata_path.write_text(json.dumps(recorded, indent=2) + "\n", encoding="utf-8")
+
+    report = []
+    for category in ("handler", "roundtrip", "load"):
+        selected = [row for row in combined if row["mode"] == category]
+        if not selected:
+            continue
+        run = recorded["runs"][category]
+        before, after = run["environment_before"], run["environment_after"]
+        report += [f"### {category.capitalize()}", "",
+                   f"Recorded {run['started_utc']} (UTC); status: {run['status']}. "
+                   f"{run['samples_per_case_per_run']:,} samples and {run['warmup_per_case_per_run']:,} warmups "
+                   f"per {'client' if category == 'load' else 'case'}, {run['repetitions']} repetitions.", "",
+                   f"Host: {before.get('cpu')}; {before['platform']}; {before['logical_cpus']} logical CPUs. "
+                   "Power and thermal snapshots below are before / after the suite.", "",
+                   "```text", before.get("power", "unavailable"), after.get("power", "unavailable"),
+                   before.get("thermal", "unavailable"), after.get("thermal", "unavailable"), "```", "",
+                   "Latencies are in µs. Each displayed statistic is the median of that statistic across runs. "
+                   "The range is the minimum–maximum per-run p50; percentiles are not pooled across runs.", ""]
+        groups = {}
+        for row in selected:
+            groups.setdefault(row["case"], []).append(row)
+        if category == "load":
+            report += ["Within each load run, percentiles pool individual requests across clients. "
+                       "Window is outstanding requests per client, not socket batch size.", "",
+                       "| Clients | Window | Requests/s | p50 | p95 | p99 | p50 range | Worst client p99 | Start skew |",
+                       "| ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |"]
+        else:
+            report += ["| Case | p50 | p95 | p99 | p50 range |", "| --- | ---: | ---: | ---: | --- |"]
+        def case_order(name):
+            return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", name)]
+        for case in sorted(groups, key=case_order):
+            entries = groups[case]
+            median = lambda key: statistics.median(float(row[key]) for row in entries)
+            values = [float(row["p50_ns"]) / 1000 for row in entries]
+            latency = " | ".join(f"{median(key) / 1000:,.2f}" for key in ("p50_ns", "p95_ns", "p99_ns"))
+            spread = f"{min(values):,.2f}–{max(values):,.2f}"
+            if category == "load":
+                report.append(f"| {entries[0]['clients']} | {entries[0]['window']} | "
+                              f"{median('requests_per_second'):,.0f} | {latency} | {spread} | "
+                              f"{median('worst_client_p99_ns') / 1000:,.2f} | {median('start_skew_ns') / 1000:,.2f} |")
+            else:
+                report.append(f"| {case} | {latency} | {spread} |")
+        report += [""]
+    report_path = directory / "results.md"
+    text = report_path.read_text(encoding="utf-8")
+    start, end = "<!-- results:start -->", "<!-- results:end -->"
+    prefix, rest = text.split(start, 1)
+    _, suffix = rest.split(end, 1)
+    report_path.write_text(prefix + start + "\n\n" + "\n".join(report) + "\n" + end + suffix,
+                           encoding="utf-8")
+    # Retire the old generated reports after their data has been consolidated.
+    for category in ("handler", "roundtrip", "load"):
+        (BUILD / "benchmarks" / category / "results.md").unlink(missing_ok=True)
+
+
 def bench(args):
     check_server_port()
     target = args.mode + "_latency"
     sources = ["server.cpp", f"benchmarks/{target}.cpp", "project.py", "CMakeLists.txt"]
-    if args.mode == "roundtrip":
+    if args.mode in ("roundtrip", "load"):
         sources.append("benchmarks/run_roundtrip.py")
+    if args.mode == "load":
+        sources += ["client/client.hpp", "benchmarks/run_load.py"]
     hashes = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in sources}
-    build(target, *(["server"] if args.mode == "roundtrip" else []))
+    build(target, *(["server"] if args.mode in ("roundtrip", "load") else []))
     command = [executable(target)]
-    if args.mode == "roundtrip":
-        command = [sys.executable, "-B", ROOT / "benchmarks/run_roundtrip.py",
+    if args.mode in ("roundtrip", "load"):
+        runner = "run_load.py" if args.mode == "load" else "run_roundtrip.py"
+        command = [sys.executable, "-B", ROOT / "benchmarks" / runner,
                    "--server", executable("server"), "--client", *command]
+    if args.mode == "load":
+        command += ["--clients", args.clients, "--window", args.window]
     if args.case:
         command += ["--case", args.case]
     if args.list or args.verify:
@@ -149,7 +234,7 @@ def bench(args):
 
     output = BUILD / "benchmarks" / args.mode
     output.mkdir(parents=True, exist_ok=True)
-    for name in ("results.md", "samples-summary.csv", "metadata.json"):
+    for name in ("samples-summary.csv", "metadata.json"):
         (output / name).unlink(missing_ok=True)
     csv_path = output / "samples-summary.csv"
     command += ["--samples", args.samples, "--warmup", args.warmup,
@@ -168,9 +253,14 @@ def bench(args):
         "source_sha256": hashes, "mode": args.mode, "build": settings,
         "samples_per_case_per_run": args.samples, "warmup_per_case_per_run": args.warmup,
         "repetitions": args.repetitions, "case": args.case,
+        "load_clients": args.clients if args.mode == "load" else None,
+        "load_window": args.window if args.mode == "load" else None,
         "environment_before": environment_snapshot(),
         "measurement": ("client: immediately before async_write to first/final complete reply callback"
-                        if args.mode == "roundtrip" else "direct handle_msg call, including TCP/UDP initiation; completion excluded"),
+                        if args.mode == "roundtrip" else
+                        "client.hpp: before each helper call to validated reply dispatch; closed-loop window"
+                        if args.mode == "load" else
+                        "direct handle_msg call, including TCP/UDP initiation; completion excluded"),
     }
     metadata_path = output / "metadata.json"
     metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
@@ -183,17 +273,6 @@ def bench(args):
             raise RuntimeError("Sources changed during the run; discard these measurements.")
         with csv_path.open(newline="", encoding="utf-8") as file:
             rows = list(csv.DictReader(file))
-        report = [f"# {args.mode.capitalize()} latency", "",
-                  "Nanoseconds; medians of per-run percentiles, not pooled percentiles.", "",
-                  "| Case | p50 ns | p99 ns | p50 range across runs (ns) |",
-                  "| --- | ---: | ---: | ---: |"]
-        for case in sorted({row["case"] for row in rows} - {"clock_pair"}):
-            selected = [row for row in rows if row["case"] == case]
-            medians = [float(row["p50_ns"]) for row in selected]
-            tails = [float(row["p99_ns"]) for row in selected]
-            report.append(f"| {case} | {statistics.median(medians):.0f} | {statistics.median(tails):.0f} | "
-                          f"{min(medians):.0f}–{max(medians):.0f} |")
-        (output / "results.md").write_text("\n".join(report) + "\n", encoding="utf-8")
         metadata["status"] = "success"
     finally:
         if metadata["status"] == "running":
@@ -201,7 +280,8 @@ def bench(args):
         metadata["finished_utc"] = datetime.now(timezone.utc).isoformat()
         metadata["environment_after"] = environment_snapshot()
         metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
-    print(f"\nSaved {output / 'results.md'}")
+    record_benchmarks(args.mode, rows, metadata)
+    print(f"\nSaved {ROOT / 'benchmarks/results.md'}")
 
 
 def count(text):
@@ -224,8 +304,8 @@ def main():
     tests.add_argument("suite", nargs="?", choices=list(TEST_FILES))
     tests.add_argument("case", nargs="?", help="Case name; test_ prefix is optional")
     tests.add_argument("--list", action="store_true", help="List cases without building")
-    benchmark = commands.add_parser("bench", help="Measure handler or client-observed latency")
-    benchmark.add_argument("mode", nargs="?", choices=["handler", "roundtrip"], default="handler")
+    benchmark = commands.add_parser("bench", help="Measure handler, roundtrip or multi-client load latency")
+    benchmark.add_argument("mode", nargs="?", choices=["handler", "roundtrip", "load"], default="handler")
     benchmark.add_argument("case", nargs="?", help="One workload; omitted means all")
     action = benchmark.add_mutually_exclusive_group()
     action.add_argument("--list", action="store_true", help="List workloads")
@@ -233,6 +313,8 @@ def main():
     benchmark.add_argument("--samples", type=count, default=100)
     benchmark.add_argument("--warmup", type=count, default=10)
     benchmark.add_argument("--repetitions", type=count, default=3)
+    benchmark.add_argument("--clients", default="1,8,32,64", help="Load: comma-separated client counts")
+    benchmark.add_argument("--window", default="1,16,64", help="Load: comma-separated outstanding requests per client")
     args = parser.parse_args()
     if args.command in ("setup", "build", "run"):
         check_server_port()

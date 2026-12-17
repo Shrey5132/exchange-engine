@@ -37,7 +37,7 @@ target_include_directories(exchange_client INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}
 add_executable(terminal client/terminal.cpp)
 target_link_libraries(terminal PRIVATE exchange_client)
 
-foreach(benchmark IN ITEMS handler_latency roundtrip_latency)
+foreach(benchmark IN ITEMS handler_latency roundtrip_latency load_latency)
     add_executable(${benchmark} benchmarks/${benchmark}.cpp)
     target_link_libraries(${benchmark} PRIVATE project_options)
 endforeach()
@@ -57,6 +57,11 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/run_roundtrip.py
         --server $<TARGET_FILE:server> --client $<TARGET_FILE:roundtrip_latency> --verify)
     set_tests_properties(roundtrip_benchmark_verify PROPERTIES RUN_SERIAL TRUE TIMEOUT 180)
+
+    add_test(NAME load_benchmark_verify COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/run_load.py
+        --server $<TARGET_FILE:server> --client $<TARGET_FILE:load_latency> --verify)
+    set_tests_properties(load_benchmark_verify PROPERTIES RUN_SERIAL TRUE TIMEOUT 180)
 
     foreach(name IN ITEMS matching cancel_replies announce)
         add_executable(test_${name} tests/test_${name}.cpp)

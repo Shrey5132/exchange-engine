@@ -57,14 +57,21 @@ Timings exchange(tcp::socket& sender, const std::vector<Message>& requests,
         if (--pending == 0) deadline.cancel();
     };
     std::size_t received = 0;
+    const std::size_t expected = replies.size() * sizeof(Message);
     std::function<void()> read_next;
     read_next = [&] {
-        asio::async_read(sender, asio::buffer(replies[received]),
-            [&](boost::system::error_code error, std::size_t) {
-                auto now = Clock::now();
+        auto* data = reinterpret_cast<std::uint8_t*>(replies.data());
+        // Match client.hpp's maximum read size while retaining all frames
+        // in the validation vector rather than compacting a receive buffer.
+        const auto available = std::min(std::size_t{64} * sizeof(Message), expected - received);
+        sender.async_read_some(asio::buffer(data + received, available),
+            [&](boost::system::error_code error, std::size_t bytes) {
+                const auto now = Clock::now();
                 if (error) { complete(error); return; }
-                if (received == 0) first = now;
-                if (++received == replies.size()) { last = now; complete(error); }
+                const auto previous = received;
+                received += bytes;
+                if (previous < sizeof(Message) && received >= sizeof(Message)) first = now;
+                if (received == expected) { last = now; complete(error); }
                 else read_next();
             });
     };

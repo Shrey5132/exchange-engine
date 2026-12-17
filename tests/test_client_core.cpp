@@ -28,7 +28,7 @@ struct Peer {
         drain_callbacks();
         io.restart();
         write_buffers.set_capacity(MAX_WRITE_BUFFERS);
-        read_buffer.fill(0);
+        read_buffers.fill(Message{});
         listener.open(tcp::v4());
         listener.set_option(tcp::acceptor::reuse_address(true));
         listener.bind(tcp::endpoint(asio::ip::make_address(IP_ADDRESS), PORT));
@@ -308,6 +308,30 @@ void test_queue_overflow_closes_and_waits_before_reusing_buffers() {
     write_buffers.set_capacity(MAX_WRITE_BUFFERS);
 }
 
+void test_batched_writes_preserve_wrapped_queue_and_later_messages() {
+    std::cout << "Running " << __func__ << std::endl;
+    Peer peer;
+    write_buffers.set_capacity(8);
+    for (std::uint32_t id = 0; id < 8; ++id)
+        write_buffers.push_back(order_message(5, id, 100, 1));
+    for (int i = 0; i < 6; ++i)
+        write_buffers.pop_front();
+    for (std::uint32_t id = 8; id < 11; ++id)
+        write_buffers.push_back(order_message(5, id, 100, 1));
+    check(write_buffers.array_one().second != 0 && write_buffers.array_two().second != 0,
+          "Test must exercise both physical sections of the queue");
+    write_msg_loop();
+    // This message is appended after the first batch's count was captured.
+    write_msg(order_message(5, 11, 100, 1));
+    for (std::uint32_t id = 6; id < 12; ++id)
+        check(receive_message(peer.connection) == order_message(5, id, 100, 1),
+              "Batched writes must preserve FIFO order and later messages");
+    io.restart();
+    io.poll();
+    check(write_buffers.empty(), "Completed writes must drain the queue");
+    write_buffers.set_capacity(MAX_WRITE_BUFFERS);
+}
+
 void test_read_loop_waits_for_full_replies_and_decodes_fields() {
     std::cout << "Running " << __func__ << std::endl;
     Peer peer;
@@ -326,6 +350,40 @@ void test_read_loop_waits_for_full_replies_and_decodes_fields() {
     }
     check(replies_received == previous_count + 1 &&
           last_fill == std::array<std::uint32_t, 3>{12, 100, 3}, "Full reply must route decoded fields");
+}
+
+void test_batched_replies_preserve_trailing_fragment() {
+    std::cout << "Running " << __func__ << std::endl;
+    Peer peer;
+    peer.connection.non_blocking(false);
+    const auto before = replies_received;
+    std::array<Message, 3> replies{
+        order_message(21, 101, 100, 1),
+        order_message(21, 102, 100, 2),
+        order_message(21, 103, 100, 3)
+    };
+    auto* data = reinterpret_cast<const std::uint8_t*>(replies.data());
+    asio::write(peer.connection, asio::buffer(data, 35));
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (replies_received < before + 2 && std::chrono::steady_clock::now() < deadline) {
+        io.poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(replies_received == before + 2, "Complete prefix must dispatch without waiting for trailing frame");
+    check(read_used == 3 && pending == 1, "Trailing bytes must be retained for the pending read");
+    asio::write(peer.connection, asio::buffer(data + 35, 7));
+    io.poll();
+    check(replies_received == before + 2, "Incomplete trailing frame must not dispatch");
+    asio::write(peer.connection, asio::buffer(data + 42, 6));
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (replies_received < before + 3 && std::chrono::steady_clock::now() < deadline) {
+        io.poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(replies_received == before + 3 &&
+          last_fill == std::array<std::uint32_t, 3>{103, 100, 3},
+          "Retained frame must complete with the correct fields");
+    check(read_used == 0, "Completed frame must leave no trailing bytes");
 }
 
 void test_market_subscription_receives_messages_and_can_reopen() {
@@ -375,7 +433,9 @@ int main(int argc, char* argv[]) {
         {"test_request_helpers_encode_the_server_protocol", test_request_helpers_encode_the_server_protocol},
         {"test_dispatch_copies_messages_and_runs_inline_on_the_io_thread", test_dispatch_copies_messages_and_runs_inline_on_the_io_thread},
         {"test_queue_overflow_closes_and_waits_before_reusing_buffers", test_queue_overflow_closes_and_waits_before_reusing_buffers},
+        {"test_batched_writes_preserve_wrapped_queue_and_later_messages", test_batched_writes_preserve_wrapped_queue_and_later_messages},
         {"test_read_loop_waits_for_full_replies_and_decodes_fields", test_read_loop_waits_for_full_replies_and_decodes_fields},
+        {"test_batched_replies_preserve_trailing_fragment", test_batched_replies_preserve_trailing_fragment},
         {"test_market_subscription_receives_messages_and_can_reopen", test_market_subscription_receives_messages_and_can_reopen},
         {"test_all_reply_codes_route_the_original_message", test_all_reply_codes_route_the_original_message},
     };

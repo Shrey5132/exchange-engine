@@ -78,11 +78,11 @@ Every command accepts `-h` / `--help`. Square brackets denote optional arguments
 | `terminal [HOST [PORT]]` | Build and start the terminal; numeric IP, defaults `127.0.0.1 9000` |
 | `test [SUITE [CASE]]` | Build and run all tests, one suite, or one case |
 | `test [SUITE] --list` | List cases without compiling or starting sockets |
-| `bench [handler\|roundtrip] [CASE]` | Build and measure all workloads or one named workload; default `handler` |
-| `bench [handler\|roundtrip] --list` | Build and list workloads |
-| `bench [handler\|roundtrip] [CASE] --verify` | Build and check workloads without publishing timings |
+| `bench [handler\|roundtrip\|load] [CASE]` | Build and measure all workloads or one named workload; default `handler` |
+| `bench [handler\|roundtrip\|load] --list` | Build and list workloads |
+| `bench [handler\|roundtrip\|load] [CASE] --verify` | Build and check workloads without publishing timings |
 
-Test suites: `matching`, `cancel_replies`, `announce`, `end_to_end`, `accept_reset`, `client`, `client_core`. Case names come from `--list`; their `test_` prefix is optional. Running `test` without a suite also verifies both benchmark harnesses through CTest.
+Test suites: `matching`, `cancel_replies`, `announce`, `end_to_end`, `accept_reset`, `client`, `client_core`. Case names come from `--list`; their `test_` prefix is optional. Running `test` without a suite also verifies all three benchmark harnesses through CTest.
 
 ```sh
 python3 project.py test matching execution_cash_is_calculated_using_64_bits
@@ -90,7 +90,7 @@ python3 project.py test client_core --list
 python3 project.py bench roundtrip buy_match_1000
 ```
 
-Benchmark options are `--samples N` (default 100), `--warmup N` (10), and `--repetitions N` (3). Samples and repetitions must be positive; warmup may be zero. `--list` and `--verify` are mutually exclusive. Counts apply per workload per repetition. Larger sweeps make high sample counts expensive.
+Benchmark options are `--samples N` (default 100), `--warmup N` (10), and `--repetitions N` (3). Samples and repetitions must be positive; warmup may be zero. `--list` and `--verify` are mutually exclusive. Counts apply per workload per repetition, and per client in load mode. Load mode also accepts `--clients` and `--window` as comma-separated lists; sample/warmup counts must be even. Larger sweeps make high sample counts expensive.
 
 The launcher defaults to two compiler processes. Set `CMAKE_BUILD_PARALLEL_LEVEL` to change build parallelism. It resolves paths relative to this checkout, regardless of the shell's current directory. To use CMake directly:
 
@@ -129,11 +129,11 @@ Replies arrive asynchronously, including fills while stdin is idle. `Queued` mea
 
 ## Architecture
 
-One thread runs the server's Boost.Asio event loop. A composed TCP read waits for exactly 16 bytes, then calls the handler synchronously. Validation, matching and settlement finish before the loop runs more callbacks. There is no separate engine thread or request queue.
+One thread runs the server's Boost.Asio event loop. Each TCP read receives up to 64 frames, retains an incomplete trailing frame, and calls the handler synchronously for each complete 16-byte message. Validation, matching and settlement finish before the loop runs more callbacks. There is no separate engine thread or request queue.
 
 Each price has a FIFO doubly linked list of indices into preallocated order arrays. Three bitmap levels locate the best occupied price. Side-specific hash maps find orders by `(account index, request ID)`. An incoming order uses local variables; it allocates a pool node only for a remainder that must rest. A full pool permits immediate fills and rejects/refunds only an unstorable remainder.
 
-`head_idx` and `tail_idx` delimit each list. Links outside those boundaries may be stale and are never followed; this is intentional. TCP session storage also stays allocated, and slots become reusable only after all pending callbacks finish. Each session owns queued reply copies, with one asynchronous write in flight. Matching continues if output overflow disconnects a participant.
+`head_idx` and `tail_idx` delimit each list. Links outside those boundaries may be stale and are never followed; this is intentional. TCP session storage also stays allocated, and slots become reusable only after all pending callbacks finish. Each session owns a fixed-capacity circular buffer of reply copies, with one asynchronous write in flight. Writes reference both occupied sections directly and batch all replies queued when the write begins. The client uses the same TCP read/write batching. Matching continues if output overflow disconnects a participant.
 
 Orders survive logout/disconnection. One session may log into each account at a time. Offline private notifications are skipped without replay. The public feed uses `239.255.0.1:9001`, loopback interface `127.0.0.1`, multicast loopback enabled and TTL 1. Every match generates one announcement; a full 1,000-message announcement queue drops new messages while the sequence still advances. There is no relay, retransmission or historical feed.
 
@@ -243,49 +243,26 @@ Public UDP trades also use 16-byte frames: ignore bytes 0–3, read the 32-bit s
 
 ## Benchmarks
 
-There are two complementary measurements of the same server:
+Measured on **17 December 2026**, on an Apple M4 (16 GiB RAM), macOS 15.7.3, Release `-O3 -DNDEBUG`, on AC power. Values below are medians of three runs' p50s unless labelled p99. [Full results, methodology and commands](benchmarks/results.md) cover every workload, including both buy and sell sweeps.
 
-| Mode | Timed interval | Outside the timer |
+| Category | Representative workload | Result |
 | --- | --- | --- |
-| `handler` | Direct `handle_msg()` call, including dispatch, validation, matching, settlement, queueing and first TCP/UDP send initiation | Input reception, socket completions, delivery, setup, output validation and cleanup |
-| `roundtrip` | Client clock immediately before `async_write` until the first/final complete-reply callback | Connection/login, request/read/deadline preparation, seeding, validation and cleanup |
+| Handler | Resting buy / cancel only buy | 9.88 / 9.33 µs |
+| Handler | Match 1 / 50 / 1,000 resting orders | 31.04 / 31.08 / 62.71 µs |
+| Roundtrip | Match 1 / 50 / 1,000 orders: final private reply | 57.12 / 120.33 / 356.75 µs |
+| Roundtrip | Match 1,000 orders: first private reply | 72.29 µs |
+| Multi-client load | 8 clients, 64 outstanding requests each | 876,500 requests/s; 488 µs p50, 789 µs p99 |
+| Multi-client load | 64 clients, 64 outstanding requests each | 944,153 requests/s; 4.02 ms p50, 6.17 ms p99 |
 
-The handler harness includes the real server with its `main` renamed and calls it outside `io.run()`. Executor-local behavior may differ from the live network callback. It receives and checks private replies, multicast announcements, settlement, queues and pool restoration after each sample. The roundtrip harness starts a separate real server, bypasses `client.hpp`, reads incoming-order replies one frame at a time, and concurrently reads the resting owner's fill stream. It waits for both streams and request-write completion between samples; it does not measure public UDP delivery. Missing expected replies, invalid fields, disconnections and timeouts fail the run.
-
-The 39 handler workloads cover empty/populated-book placement; full/partial matches; sweeps of 10/50/101/200/500/1,000 orders; head/middle/tail/only-node cancellations; duplicate IDs; insufficient funds/shares; and account operations. The 16 roundtrip workloads cover both sides resting/cancelling and sweeps of 1/50/101/200/500/1,000 orders. Both participants are connected, state is warm and repetitive, and TCP options retain their defaults. These are isolated operations, not throughput or latency under sustained competing load.
+Handler timing excludes output completion; roundtrip timing ends in client receive callbacks and excludes public UDP reception. Load tests use the actual client to place/cancel buys, generate no trades, and share the host with the server. Their request rate depends on responses, so these figures are not an isolated server capacity measurement.
 
 ```sh
-python3 project.py bench handler --verify
-python3 project.py bench roundtrip --verify
-python3 project.py bench handler buy_match_1 --samples 10000 --warmup 1000
-python3 project.py bench roundtrip buy_match_1000 --samples 100
+python3 project.py bench handler
+python3 project.py bench roundtrip
+python3 project.py bench load --samples 2000 --warmup 200
 ```
 
-The launcher waits five seconds after building, then writes `samples-summary.csv`, `metadata.json` and `results.md` to `build/benchmarks/handler/` or `build/benchmarks/roundtrip/`. Each timed run replaces that mode's local results; verification/listing does not. Metadata records source hashes, Git state, compiler flags, machine details and available power snapshots. Interrupted/failed runs are marked accordingly. The CSV contains each run's sample count, minimum, mean, p50/p95/p99 and maximum. Percentiles use nearest rank. Summary values are medians of per-run percentiles, **not pooled percentiles**. Handler clock-pair overhead is reported without subtraction.
-
-Run benchmarks without concurrent builds or tests, keep power and background activity comparable between runs, and inspect per-run variation before attributing small differences to code changes. The harness does not pin cores or control frequency, priority or power settings. When updating the recorded benchmarks, commit the CSV, metadata and README summary together.
-
-### Current recorded measurements
-
-Measurements recorded on **16 December 2026** cover 39 handler and 16 roundtrip workloads, each with **100 samples, 10 warmups and three repetitions**. [results.csv](benchmarks/results.csv) contains both modes, distinguished by the `mode` column. [metadata.json](benchmarks/metadata.json) records the source hashes, build settings and environment for each run.
-
-Hardware and software: Apple M4, 10 logical CPUs, 16 GiB RAM, macOS 15.7.3, Apple Clang 17, Release `-O3 -DNDEBUG`. AC power was recorded before and after both runs. The source hashes in the metadata identify the exact server and benchmark implementations measured.
-
-Selected medians of the three per-run p50s:
-
-| Incoming operation | Handler µs | First reply µs | Final reply µs |
-| --- | ---: | ---: | ---: |
-| Resting buy | 10.25 | 59.17 | 59.17 |
-| Cancel only resting buy | 10.21 | 55.96 | 55.96 |
-| Buy matching 1 order | 32.21 | 57.42 | 57.42 |
-| Buy matching 50 orders | 36.75 | 57.25 | 2,439.33 |
-| Buy matching 101 orders | 37.96 | 58.92 | 4,922.75 |
-| Buy matching 200 orders | 41.12 | 58.33 | 9,727.62 |
-| Buy matching 500 orders | 52.71 | 58.71 | 24,129.54 |
-| Buy matching 1,000 orders | 69.96 | 56.83 | 47,500.50 |
-| Sell matching 1,000 orders | 70.12 | 57.50 | 47,769.42 |
-
-At 100 samples per run, p99 is too coarsely sampled for precise tail claims. Per-run statistics are available in the CSV, including the first resting-buy handler run's much higher median. Handler and client measurements come from separate experiments; the first fill can arrive while matching continues. The roughly 70 µs handler and 48 ms final-delivery figures include different work and do not isolate the cost of TCP, scheduling or client receive processing.
+The isolated suites used 100 samples and 10 warmups per case per run; the load matrix used 2,000 samples and 200 warmups per client. Isolated p99 estimates are coarse at that sample count. Run without competing builds/tests, keep power conditions comparable, and inspect per-run variation before attributing small differences to changes.
 
 ## Known issues and limits
 
@@ -295,7 +272,7 @@ At 100 samples per run, p99 is too coarsely sampled for precise tail claims. Per
 - Numeric credentials are transmitted unencrypted, stored directly and echoed in registration/login replies. Deposits are trusted simulation inputs, not external transfers. The server-only multicast feed has no replay or loss recovery.
 - The protocol has no version or byte-order negotiation. C++ peers must share byte order; big-endian execution is not verified. Request IDs identify live orders per account/side, not replay-safe transactions: resending an already filled order can execute it again.
 - The client has one global session/feed and requires one thread per context. TCP connect is synchronous; transport failure has no dedicated application callback. The terminal reports a closed connection when a trading command is attempted.
-- Test coverage does not include exhaustive account/session/order-capacity socket tests, malformed-stream fuzzing, or sustained-load performance measurements.
+- Test coverage does not include exhaustive account/session/order-capacity socket tests, malformed-stream fuzzing, fixed-rate arrival load, or UDP delivery latency under competing clients.
 
 ## Improvements to test
 
@@ -303,8 +280,8 @@ Planned performance experiments:
 
 - Increase the TCP socket receive-buffer size and measure its effect.
 - Compare processing directly from TCP callbacks with an SPSC queue and a separate engine thread.
-- Batch socket reads and writes.
-- Compare `std::queue` with `boost::circular_buffer` for per-session TCP outgoing messages.
+- Tune TCP read/write batching under different loads.
+- Measure alternatives to the current circular buffers for outgoing messages.
 - Compare `std::unordered_map` with `absl::flat_hash_map` for account lookup and order lookup separately.
 - Identify and remove hot-path allocations, including those in queues, hash maps, and socket operations.
 - Measure the effects of struct packing on memory use and access speed.
@@ -328,8 +305,11 @@ client/client.hpp              Header-only transport and raw reply handlers
 client/terminal.cpp            Terminal parsing, decoding and display
 benchmarks/handler_latency.cpp Direct handler measurements
 benchmarks/roundtrip_latency.cpp Client-observed first/final reply measurements
-benchmarks/run_roundtrip.py    Server lifetime for the roundtrip harness
-benchmarks/results.csv        Current recorded dataset, both modes
+benchmarks/run_roundtrip.py    Server lifetime for network benchmarks
+benchmarks/load_latency.cpp    One real-client load worker
+benchmarks/run_load.py         Multi-client barrier, samples and load summaries
+benchmarks/results.md         Full results and benchmark methodology
+benchmarks/results.csv        Current recorded dataset, all three modes
 benchmarks/metadata.json      Source, build and environment metadata
 tests/                        C++ fixtures, socket tests and launcher checks
 .github/workflows/ci.yml       Linux/macOS/Windows build and test workflow
