@@ -122,7 +122,7 @@ std::vector<Scenario> scenarios() {
         std::string side = buy ? "buy" : "sell";
         cases.push_back({side + "_rest", buy, false, 0});
         cases.push_back({"cancel_" + side, buy, true, 0});
-        for (std::uint32_t count : {1, 50, 101, 200, 500, 1000})
+        for (std::uint32_t count : {1, 100, 1000})
             cases.push_back({side + "_match_" + std::to_string(count), buy, false, count});
     }
     return cases;

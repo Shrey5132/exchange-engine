@@ -78,9 +78,9 @@ Every command accepts `-h` / `--help`. Square brackets denote optional arguments
 | `terminal [HOST [PORT]]` | Build and start the terminal; numeric IP, defaults `127.0.0.1 9000` |
 | `test [SUITE [CASE]]` | Build and run all tests, one suite, or one case |
 | `test [SUITE] --list` | List cases without compiling or starting sockets |
-| `bench [handler\|roundtrip\|load\|udp] [CASE]` | Build and measure all workloads or one named workload; default `handler` |
-| `bench [handler\|roundtrip\|load\|udp] --list` | Build and list workloads |
-| `bench [handler\|roundtrip\|load\|udp] [CASE] --verify` | Build and check workloads without publishing timings |
+| `bench [handler\|server\|roundtrip\|load] [CASE]` | Build and measure all workloads or one named workload; default `handler` |
+| `bench [handler\|server\|roundtrip\|load] --list` | Build and list workloads |
+| `bench [handler\|server\|roundtrip\|load] [CASE] --verify` | Build and check workloads without publishing timings |
 
 Test suites: `matching`, `cancel_replies`, `announce`, `end_to_end`, `accept_reset`, `client`, `client_core`. Case names come from `--list`; their `test_` prefix is optional. Running `test` without a suite also verifies all four benchmark harnesses through CTest.
 
@@ -243,31 +243,28 @@ Public UDP trades also use 16-byte frames: ignore bytes 0–3, read the 32-bit s
 
 ## Benchmarks
 
-Handler, roundtrip and load measurements were recorded on **17 December 2026**, with the UDP baseline on **18 December 2026**, on an Apple M4 (16 GiB RAM), macOS 15.7.3, Release `-O3 -DNDEBUG`, on AC power. Values below are medians of three runs' p50s unless labelled p99. [Full results, methodology and commands](benchmarks/results.md) cover every workload, including both buy and sell sweeps.
+Measured on **18 December 2026**, Apple M4 (16 GiB RAM), macOS 15.7.3, Release `-O3 -DNDEBUG`, on AC power. Values are medians of three runs' p50s unless labelled p99. [Full results and timing definitions](benchmarks/results.md) group TCP, UDP and multi-client load results.
 
 | Category | Representative workload | Result |
 | --- | --- | --- |
-| Handler | Resting buy / cancel only buy | 9.88 / 9.33 µs |
-| Handler | Match 1 / 50 / 1,000 resting orders | 31.04 / 31.08 / 62.71 µs |
-| Roundtrip | Match 1 / 50 / 1,000 orders: final private reply | 57.12 / 120.33 / 356.75 µs |
-| Roundtrip | Match 1,000 orders: first private reply | 72.29 µs |
-| Multi-client load | 8 clients, 64 outstanding requests each | 876,500 requests/s; 488 µs p50, 789 µs p99 |
-| Multi-client load | 64 clients, 64 outstanding requests each | 944,153 requests/s; 4.02 ms p50, 6.17 ms p99 |
-| UDP server | 1,000-match buy: handler entry to last send completion | 24.59 ms |
-| UDP subscriber | 1,000-match buy: client submission to last announcement received | 24.62 ms |
+| Handler | Buy matching 1 / 100 / 1,000 orders | 29.92 / 33.54 / 62.92 µs |
+| Server TCP | Read callback → first / last write completion, 1,000-match buy | 81.88 / 130.33 µs |
+| Roundtrip TCP | Client submission → first / last private reply, 1,000-match buy | 71.46 / 363.75 µs |
+| Server UDP | Read callback → last send completion, 1,000-match buy | 24.60 ms |
+| Roundtrip UDP | Client submission → last announcement, 1,000-match buy | 24.63 ms |
+| Multi-client load | 8 clients, 64 outstanding requests each | 880,560 requests/s; 556 µs p50, 799 µs p99 |
+| Multi-client load | 64 clients, 64 outstanding requests each | 938,937 requests/s; 3,928 µs p50, 6,044 µs p99 |
 
-Handler timing excludes output completion; roundtrip timing ends in client receive callbacks and excludes public UDP reception. Load tests use the actual client to place/cancel buys, generate no trades, and share the host with the server. Their request rate depends on responses, so these figures are not an isolated server capacity measurement.
+Handler timing includes processing, queueing and initial send initiation, but excludes completions. Server timing uses an instrumented source copy on a dedicated event-loop thread; requests in a read batch share its start, and replies in a write batch share its completion. Roundtrip ends at receiver callbacks. These separate measurements cannot be subtracted to isolate network cost.
 
 ```sh
 python3 project.py bench handler
+python3 project.py bench server
 python3 project.py bench roundtrip
 python3 project.py bench load --samples 2000 --warmup 200
-python3 project.py bench udp
 ```
 
-The UDP suite separately measures handler entry to send completion and client submission to subscriber receipt, including first/last announcements. It uses real sockets and an instrumented build-directory copy of the server on a dedicated event-loop thread. [Full UDP methodology and results](benchmarks/results.md#udp).
-
-The isolated suites used 100 samples and 10 warmups per case per run; the load matrix used 2,000 samples and 200 warmups per client. Isolated p99 estimates are coarse at that sample count. Run without competing builds/tests, keep power conditions comparable, and inspect per-run variation before attributing small differences to changes.
+Matching sweeps are **1, 100 and 1,000 orders on both sides**. The server/roundtrip suites also cover placement and cancellation. Isolated cases use 100 samples and 10 warmups per run; load uses 2,000 samples and 200 warmups per client. Load is a closed-loop placement/cancellation workload, generates no trades, and shares the host with the server. Its throughput is not an isolated server capacity claim. Functional boundary/overflow tests remain unchanged.
 
 ## Known issues and limits
 
@@ -310,8 +307,8 @@ client/terminal.cpp            Terminal parsing, decoding and display
 benchmarks/handler_latency.cpp Direct handler measurements
 benchmarks/roundtrip_latency.cpp Client-observed first/final reply measurements
 benchmarks/run_roundtrip.py    Server lifetime for network benchmarks
-benchmarks/udp_latency.cpp     UDP send-completion and subscriber latency
-benchmarks/make_udp_server.py  Instrument a build-directory server copy
+benchmarks/server_latency.cpp Read-callback to TCP/UDP completion and receipt
+benchmarks/make_benchmark_server.py Instrument a build-directory server copy
 benchmarks/load_latency.cpp    One real-client load worker
 benchmarks/run_load.py         Multi-client barrier, samples and load summaries
 benchmarks/results.md         Full results and benchmark methodology

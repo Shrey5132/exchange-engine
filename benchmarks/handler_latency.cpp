@@ -407,7 +407,7 @@ std::vector<Scenario> scenarios() {
         Scenario resting{side + "_partial_resting_order", Operation::Match, buy};
         resting.resting_quantity = 2;
         result.push_back(resting);
-        for (std::uint32_t count : {10u, 50u, 101u, 200u, 500u, 1000u}) {
+        for (std::uint32_t count : {100u, 1000u}) {
             Scenario sweep{side + "_match_" + std::to_string(count), Operation::Match, buy};
             sweep.resting_orders = count;
             sweep.incoming_quantity = count;

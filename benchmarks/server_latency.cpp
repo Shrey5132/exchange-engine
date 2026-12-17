@@ -123,55 +123,90 @@ void authenticate(tcp::socket& socket, std::uint64_t user) {
 #include <mutex>
 #include <thread>
 #include <exception>
+#include <atomic>
 #include <filesystem>
 
-// Only the live server thread touches the in-progress fields. Finished
-// observations cross to the measuring thread through the mutex/CV.
-struct UdpProbe {
-    Clock::time_point start;
-    std::uint32_t id = 0, expected = 0, completed = 0, sequence = 0;
-    std::int64_t first = 0;
+// Only the server thread touches in-progress fields. Completed observations
+// cross to the measuring thread through the mutex/condition variable.
+struct ServerProbe {
+    Clock::time_point read_start, start;
+    std::atomic<std::uint32_t> armed{0};
+    std::uint32_t planned_udp = 0, id = 0, session = 0, sequence = 0;
+    std::uint32_t udp_expected = 0, udp_completed = 0, tcp_expected = 0, tcp_completed = 0;
+    std::int64_t tcp_first = 0, tcp_last = 0, udp_first = 0, udp_last = 0;
     bool valid = true;
-    struct Result { std::uint32_t id = 0; std::int64_t first = 0, last = 0; bool valid = false; };
-    Result result;
+    struct Result {
+        std::uint32_t id = 0;
+        std::int64_t tcp_first = 0, tcp_last = 0, udp_first = 0, udp_last = 0;
+        bool valid = false;
+    } result;
     std::mutex mutex;
     std::condition_variable ready;
-    void begin(const Message& msg, std::uint32_t next_sequence) {
-        if ((msg[0] != 5 && msg[0] != 6) || field(msg, 4) < 100000) return;
-        start = Clock::now();
-        id = field(msg, 4);
-        expected = field(msg, 12);
-        completed = 0;
-        sequence = next_sequence;
-        valid = expected > 0;
+    void arm(std::uint32_t request, std::uint32_t trades) {
+        planned_udp = trades;
+        armed.store(request, std::memory_order_release);
     }
-    void sent(const Message& msg, bool error) {
-        if (id == 0 || completed >= expected) return;
-        valid = valid && !error && field(msg, 4) == sequence + completed;
-        const bool is_first = completed == 0;
-        const bool is_last = completed + 1 == expected;
-        // Two clock reads per order, not one clock read for every trade.
-        if (is_first || is_last) {
-            const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
-            if (is_first) first = elapsed;
-            if (is_last) {
-                std::lock_guard lock(mutex);
-                result = {id, first, elapsed, valid};
-            }
+    void read_callback() { read_start = Clock::now(); }
+    void begin(std::uint32_t owner, const Message& msg, std::uint32_t next_sequence) {
+        const auto request = armed.load(std::memory_order_acquire);
+        if (request == 0 || field(msg, 4) != request) return;
+        start = read_start;
+        id = request;
+        session = owner;
+        sequence = next_sequence;
+        udp_expected = planned_udp;
+        tcp_expected = udp_expected ? udp_expected : 1;
+        udp_completed = tcp_completed = 0;
+        tcp_first = tcp_last = udp_first = udp_last = 0;
+        valid = true;
+    }
+    void publish_if_complete() {
+        if (tcp_completed != tcp_expected || udp_completed != udp_expected) return;
+        {
+            std::lock_guard lock(mutex);
+            result = {id, tcp_first, tcp_last, udp_first, udp_last, valid};
         }
-        ++completed;
-        if (is_last) ready.notify_one();
+        ready.notify_one();
+    }
+    template<class Queue>
+    std::uint32_t tcp_batch(std::uint32_t owner, const Queue& queue, std::uint32_t count) {
+        if (id == 0 || owner != session || armed.load(std::memory_order_acquire) != id) return 0;
+        std::uint32_t relevant = 0;
+        for (std::uint32_t i = 0; i < count; ++i)
+            if (field(queue[i], 4) == id) ++relevant;
+        return relevant;
+    }
+    void tcp_sent(std::uint32_t count, bool error) {
+        if (count == 0) return;
+        valid = valid && !error && tcp_completed + count <= tcp_expected;
+        const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+        if (tcp_completed == 0) tcp_first = elapsed;
+        tcp_completed += count;
+        if (tcp_completed == tcp_expected) tcp_last = elapsed;
+        publish_if_complete();
+    }
+    void udp_sent(const Message& msg, bool error) {
+        if (id == 0 || udp_completed >= udp_expected) return;
+        valid = valid && !error && field(msg, 4) == sequence + udp_completed;
+        if (udp_completed == 0 || udp_completed + 1 == udp_expected) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+            if (udp_completed == 0) udp_first = elapsed;
+            if (udp_completed + 1 == udp_expected) udp_last = elapsed;
+        }
+        ++udp_completed;
+        publish_if_complete();
     }
     Result wait(std::uint32_t request) {
         std::unique_lock lock(mutex);
         require(ready.wait_for(lock, std::chrono::seconds(5), [&] { return result.id == request; }),
-                "Timed out waiting for server UDP completions");
-        require(result.valid, "UDP send failed or server sequence incorrect");
+                "Timed out waiting for server write completions");
+        require(result.valid, "Send failed or server sequence/count incorrect");
+        armed.store(0, std::memory_order_release);
         return result;
     }
 } probe;
 
-#include "udp_baseline_server.inc"
+#include "benchmark_server.inc"
 
 struct ServerRunner {
     std::exception_ptr error;
@@ -187,24 +222,26 @@ udp::socket market(io);
 udp::endpoint publisher;
 std::uint32_t next_sequence = 0, next_request = 100000;
 struct UdpTimings {
-    std::int64_t server_first, server_last, subscriber_first, subscriber_last,
-                 private_first, private_last;
+    std::int64_t tcp_first, tcp_last, udp_first, udp_last,
+                 subscriber_first, subscriber_last, private_first, private_last;
 };
-UdpTimings iteration(bool buy, std::uint32_t matches) {
+UdpTimings iteration(bool buy, std::uint32_t matches, bool cancel) {
     std::vector<Message> seeds, replies(matches), none;
     for (std::uint32_t id = 1; id <= matches; ++id)
         seeds.push_back(order(buy ? 6 : 5, id, 100, 1));
-    exchange(maker, seeds, replies, none);
+    if (matches) exchange(maker, seeds, replies, none);
     for (std::uint32_t i = 0; i < matches; ++i)
         check_order(replies[i], buy ? 32 : 23, i + 1, 1);
 
     const auto request_id = next_request++;
-    const std::vector<Message> request{order(buy ? 5 : 6, request_id, 100, matches)};
-    std::vector<Message> fills(matches), maker_fills(matches);
+    if (cancel) check_order(command(taker, order(buy ? 5 : 6, request_id, 100, 1)), buy ? 23 : 32, request_id, 1);
+    const std::vector<Message> request{cancel ? order(buy ? 7 : 8, request_id) :
+        order(buy ? 5 : 6, request_id, 100, matches ? matches : 1)};
+    std::vector<Message> fills(matches ? matches : 1), maker_fills(matches);
     Message announcement;
     std::vector<bool> seen(matches, false);
     std::size_t public_count = 0, private_bytes = 0;
-    int pending = 4;
+    int pending = matches ? 4 : 2;
     bool failed = false;
     Clock::time_point start, first_public, last_public, first_private, last_private;
     auto complete = [&](boost::system::error_code ec) {
@@ -245,9 +282,10 @@ UdpTimings iteration(bool buy, std::uint32_t matches) {
             });
     };
     io.restart();
-    receive_public();
+    probe.arm(request_id, matches);
+    if (matches) receive_public();
     receive_private();
-    asio::async_read(maker, asio::buffer(maker_fills),
+    if (matches) asio::async_read(maker, asio::buffer(maker_fills),
         [&](boost::system::error_code ec, std::size_t) { complete(ec); });
     deadline.expires_after(std::chrono::seconds(5));
     deadline.async_wait([&](boost::system::error_code ec) {
@@ -270,11 +308,16 @@ UdpTimings iteration(bool buy, std::uint32_t matches) {
         check_order(fills[i], buy ? 21 : 30, request_id, 1);
         check_order(maker_fills[i], buy ? 30 : 21, i + 1, 1);
     }
+    if (!matches) {
+        check_order(fills[0], cancel ? (buy ? 33 : 36) : (buy ? 23 : 32), request_id, 1);
+        if (!cancel) check_order(command(taker, order(buy ? 7 : 8, request_id)), buy ? 33 : 36, request_id, 1);
+    }
     next_sequence += matches;
     auto elapsed = [&](auto point) {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(point - start).count();
     };
-    return {server.first, server.last, elapsed(first_public), elapsed(last_public),
+    return {server.tcp_first, server.tcp_last, server.udp_first, server.udp_last,
+            matches ? elapsed(first_public) : 0, matches ? elapsed(last_public) : 0,
             elapsed(first_private), elapsed(last_private)};
 }
 void report(std::ofstream& csv, const std::string& name, int repetition, std::vector<std::int64_t> values) {
@@ -309,11 +352,15 @@ int main(int argc, char* argv[]) {
                 }
             }
         }
-        struct Case { std::string name; bool buy; std::uint32_t count; };
+        struct Case { std::string name; bool buy; std::uint32_t count; bool cancel = false; };
         std::vector<Case> cases;
-        for (bool buy : {true, false})
-            for (std::uint32_t count : {1, 50, 101, 200, 500, 1000})
-                cases.push_back({std::string(buy ? "buy" : "sell") + "_match_" + std::to_string(count), buy, count});
+        for (bool buy : {true, false}) {
+            const std::string side = buy ? "buy" : "sell";
+            cases.push_back({side + "_rest", buy, 0});
+            cases.push_back({"cancel_" + side, buy, 0, true});
+            for (std::uint32_t count : {1, 100, 1000})
+                cases.push_back({side + "_match_" + std::to_string(count), buy, count});
+        }
         if (list) { for (const auto& c : cases) std::cout << c.name << '\n'; return 0; }
         require(samples > 0 && repetitions > 0 && warmup >= 0, "Invalid sample counts");
         if (!selected.empty()) {
@@ -340,7 +387,7 @@ int main(int argc, char* argv[]) {
         const auto endpoint = tcp::endpoint(asio::ip::make_address("127.0.0.1"), 9000);
         taker.connect(endpoint); maker.connect(endpoint);
         authenticate(taker, 92000001); authenticate(maker, 92000002);
-        const std::array<const char*, 6> suffixes{"server_first_send", "server_last_send", "subscriber_first", "subscriber_last", "private_first", "private_last"};
+        const std::array<const char*, 8> suffixes{"tcp_first", "tcp_last", "udp_first", "udp_last", "roundtrip_udp_first", "roundtrip_udp_last", "roundtrip_tcp_first", "roundtrip_tcp_last"};
         struct Sample { std::string name; int run, index; UdpTimings times; };
         std::vector<Sample> raw;
         if (!verify) raw.reserve(cases.size() * samples * repetitions);
@@ -348,30 +395,32 @@ int main(int argc, char* argv[]) {
         for (int run = 1; run <= repetitions; ++run) {
             if (run > 1) std::rotate(cases.begin(), cases.begin() + 3 % cases.size(), cases.end());
             for (const auto& c : cases) {
-                for (int i = 0; i < warmup; ++i) iteration(c.buy, c.count);
-                std::array<std::vector<std::int64_t>, 6> values;
+                for (int i = 0; i < warmup; ++i) iteration(c.buy, c.count, c.cancel);
+                std::array<std::vector<std::int64_t>, 8> values;
                 for (auto& v : values) v.reserve(samples);
                 for (int i = 0; i < samples; ++i) {
-                    const auto t = iteration(c.buy, c.count);
+                    const auto t = iteration(c.buy, c.count, c.cancel);
                     if (!verify) raw.push_back({c.name, run, i, t});
                     measured_announcements += c.count;
-                    const std::array<std::int64_t, 6> times{t.server_first, t.server_last, t.subscriber_first, t.subscriber_last, t.private_first, t.private_last};
+                    const std::array<std::int64_t, 8> times{t.tcp_first, t.tcp_last, t.udp_first, t.udp_last, t.subscriber_first, t.subscriber_last, t.private_first, t.private_last};
                     for (std::size_t j = 0; j < times.size(); ++j) values[j].push_back(times[j]);
                 }
                 if (!verify)
-                    for (std::size_t j = 0; j < suffixes.size(); ++j)
+                    for (std::size_t j = 0; j < suffixes.size(); ++j) {
+                        if (c.count == 0 && j >= 2 && j <= 5) continue;
                         report(csv, c.name + "_" + suffixes[j], run, values[j]);
+                    }
             }
         }
         if (!verify) {
             const auto directory = std::filesystem::path(output).parent_path();
             std::ofstream samples_file(directory / "samples.csv");
             require(samples_file.good(), "Cannot open raw sample file");
-            samples_file << "case,repetition,sample,server_first_ns,server_last_ns,subscriber_first_ns,subscriber_last_ns,private_first_ns,private_last_ns\n";
+            samples_file << "case,repetition,sample,tcp_first_ns,tcp_last_ns,udp_first_ns,udp_last_ns,subscriber_first_ns,subscriber_last_ns,private_first_ns,private_last_ns\n";
             for (const auto& row : raw) {
                 const auto& t = row.times;
                 samples_file << row.name << ',' << row.run << ',' << row.index << ','
-                    << t.server_first << ',' << t.server_last << ',' << t.subscriber_first << ','
+                    << t.tcp_first << ',' << t.tcp_last << ',' << t.udp_first << ',' << t.udp_last << ',' << t.subscriber_first << ','
                     << t.subscriber_last << ',' << t.private_first << ',' << t.private_last << '\n';
             }
             samples_file.close();
@@ -381,15 +430,15 @@ int main(int argc, char* argv[]) {
             details << "{\n  \"udp_receive_buffer_bytes\": " << buffer.value()
                     << ",\n  \"measured_announcements\": " << measured_announcements
                     << ",\n  \"missing\": 0, \"duplicates\": 0, \"reordered\": 0, \"send_errors\": 0,"
-                    << "\n  \"timestamp_reads_per_order\": \"handler entry plus first/last send callback\","
+                    << "\n  \"timestamp_reads_per_order\": \"read callback entry; first/last relevant TCP batch and UDP completion\","
                     << "\n  \"server_execution\": \"instrumented source copy; dedicated io_context thread; same process as receiver\"\n}\n";
             details.close();
             require(details.good(), "Cannot write benchmark details");
         }
-        std::cout << cases.size() << " UDP workloads passed; missing/duplicate/reordered/send-error counts=0\n";
+        std::cout << cases.size() << " server workloads passed; missing/duplicate/reordered/send-error counts=0\n";
         return 0;
     } catch (const std::exception& error) {
-        std::cerr << "UDP benchmark failed: " << error.what() << '\n';
+        std::cerr << "Server benchmark failed: " << error.what() << '\n';
         return 1;
     }
 }

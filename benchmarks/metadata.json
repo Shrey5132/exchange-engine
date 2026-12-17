@@ -3,28 +3,27 @@
   "description": "Latest successful run per mode; see results.md for dates and boundaries.",
   "runs": {
     "handler": {
-      "started_utc": "2026-12-17T12:49:10.828225+00:00",
+      "started_utc": "2026-12-17T21:39:07.136484+00:00",
       "status": "success",
-      "commit": "a2e233ede2472794132e01e7441c987bf7e58c0d",
+      "commit": "58c06e9832759bf5be08728b2b99c6ec9ec60b93",
       "working_tree": [
         " M .gitignore",
         " M CMakeLists.txt",
         " M README.md",
+        " M benchmarks/handler_latency.cpp",
+        " D benchmarks/make_udp_server.py",
+        " M benchmarks/results.md",
         " M benchmarks/roundtrip_latency.cpp",
-        " M benchmarks/run_roundtrip.py",
-        " M client/client.hpp",
+        " D benchmarks/udp_latency.cpp",
         " M project.py",
-        " M server.cpp",
-        " M tests/test_client_core.cpp",
-        " M tests/test_support.hpp",
-        "?? benchmarks/load_latency.cpp",
-        "?? benchmarks/run_load.py"
+        "?? benchmarks/make_benchmark_server.py",
+        "?? benchmarks/server_latency.cpp"
       ],
       "source_sha256": {
-        "server.cpp": "904282adfe4f70e4041a5873aff36bdca2c1b666d13832285d003c9803d3f124",
-        "benchmarks/handler_latency.cpp": "6326624ace2d54a64531674b2a0c2d47f34f22a9c9f28632baf26b7658526eb5",
-        "project.py": "bf4c29477a999400ce434a8ee9d7336f16d8d39fdf216809cd8ff67e6095121f",
-        "CMakeLists.txt": "cbfb971a900e45a094bbb749cad1bccd638a30089fe51e6ab51de4385799ac07"
+        "server.cpp": "38d973bd5dc109d74bfc603aaafd269c958e43ed34ac7e7db6c38fe242943cd2",
+        "benchmarks/handler_latency.cpp": "cde9d7cfa106b735e52d81b766254106089605e019a187aca32931eb37af10b5",
+        "project.py": "d411449e341d92728a63243ab6a2db07092dac7c865762f568892243502fe783",
+        "CMakeLists.txt": "0d23376a17f98a6aaf5e7f9e04f63b00ed6552f09388b8fc209e59177236b5b2"
       },
       "mode": "handler",
       "build": {
@@ -56,54 +55,55 @@
         "cpu": "Apple M4",
         "logical_cpus": 10,
         "load_average": [
-          1.26123046875,
-          1.35302734375,
-          1.31103515625
+          1.3505859375,
+          1.31494140625,
+          1.29931640625
         ],
         "memory_bytes": "17179869184",
-        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t99%; finishing charge; 0:19 remaining present: true",
+        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t88%; charging; 0:41 remaining present: true",
         "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded"
       },
       "measurement": "direct handle_msg call, including TCP/UDP initiation; completion excluded",
-      "finished_utc": "2026-12-17T12:49:59.183863+00:00",
+      "finished_utc": "2026-12-17T21:39:38.151949+00:00",
       "environment_after": {
         "platform": "macOS-15.7.3-arm64-arm-64bit",
         "architecture": "arm64",
         "cpu": "Apple M4",
         "logical_cpus": 10,
         "load_average": [
-          1.38720703125,
-          1.37744140625,
-          1.32275390625
+          1.33642578125,
+          1.3154296875,
+          1.29931640625
         ],
         "memory_bytes": "17179869184",
-        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t99%; finishing charge; 0:18 remaining present: true",
+        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t88%; charging; 0:41 remaining present: true",
         "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded"
       }
     },
     "roundtrip": {
-      "started_utc": "2026-12-17T12:50:15.888999+00:00",
+      "started_utc": "2026-12-17T21:40:41.173320+00:00",
       "status": "success",
-      "commit": "a2e233ede2472794132e01e7441c987bf7e58c0d",
+      "commit": "58c06e9832759bf5be08728b2b99c6ec9ec60b93",
       "working_tree": [
         " M .gitignore",
         " M CMakeLists.txt",
         " M README.md",
+        " M benchmarks/handler_latency.cpp",
+        " D benchmarks/make_udp_server.py",
+        " M benchmarks/metadata.json",
+        " M benchmarks/results.csv",
+        " M benchmarks/results.md",
         " M benchmarks/roundtrip_latency.cpp",
-        " M benchmarks/run_roundtrip.py",
-        " M client/client.hpp",
+        " D benchmarks/udp_latency.cpp",
         " M project.py",
-        " M server.cpp",
-        " M tests/test_client_core.cpp",
-        " M tests/test_support.hpp",
-        "?? benchmarks/load_latency.cpp",
-        "?? benchmarks/run_load.py"
+        "?? benchmarks/make_benchmark_server.py",
+        "?? benchmarks/server_latency.cpp"
       ],
       "source_sha256": {
-        "server.cpp": "904282adfe4f70e4041a5873aff36bdca2c1b666d13832285d003c9803d3f124",
-        "benchmarks/roundtrip_latency.cpp": "f91dc4bcf477e25e3e1e3f0dc266ab6e703c043762e9bbbb9e8523ec3f3032c5",
-        "project.py": "bf4c29477a999400ce434a8ee9d7336f16d8d39fdf216809cd8ff67e6095121f",
-        "CMakeLists.txt": "cbfb971a900e45a094bbb749cad1bccd638a30089fe51e6ab51de4385799ac07",
+        "server.cpp": "38d973bd5dc109d74bfc603aaafd269c958e43ed34ac7e7db6c38fe242943cd2",
+        "benchmarks/roundtrip_latency.cpp": "2b18280c38a51c277dac8e6fb53b5308988e1d8f08f56a3642b20e67fed177c2",
+        "project.py": "d411449e341d92728a63243ab6a2db07092dac7c865762f568892243502fe783",
+        "CMakeLists.txt": "0d23376a17f98a6aaf5e7f9e04f63b00ed6552f09388b8fc209e59177236b5b2",
         "benchmarks/run_roundtrip.py": "69be29404cb7f894b6e595bd79296de003264aba508b22646ec73dce05a43237"
       },
       "mode": "roundtrip",
@@ -136,54 +136,55 @@
         "cpu": "Apple M4",
         "logical_cpus": 10,
         "load_average": [
-          1.1962890625,
-          1.33544921875,
-          1.30908203125
+          1.1943359375,
+          1.27978515625,
+          1.28564453125
         ],
         "memory_bytes": "17179869184",
-        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t99%; finishing charge; 0:18 remaining present: true",
+        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t88%; charging; 0:43 remaining present: true",
         "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded"
       },
       "measurement": "client: immediately before async_write to first/final complete reply callback",
-      "finished_utc": "2026-12-17T12:50:23.195585+00:00",
+      "finished_utc": "2026-12-17T21:40:47.572399+00:00",
       "environment_after": {
         "platform": "macOS-15.7.3-arm64-arm-64bit",
         "architecture": "arm64",
         "cpu": "Apple M4",
         "logical_cpus": 10,
         "load_average": [
-          1.18017578125,
-          1.32958984375,
-          1.30712890625
+          1.1787109375,
+          1.27490234375,
+          1.28369140625
         ],
         "memory_bytes": "17179869184",
-        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t99%; finishing charge; 0:18 remaining present: true",
+        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t88%; charging; 0:43 remaining present: true",
         "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded"
       }
     },
     "load": {
-      "started_utc": "2026-12-17T12:50:38.862793+00:00",
+      "started_utc": "2026-12-17T21:40:55.682774+00:00",
       "status": "success",
-      "commit": "a2e233ede2472794132e01e7441c987bf7e58c0d",
+      "commit": "58c06e9832759bf5be08728b2b99c6ec9ec60b93",
       "working_tree": [
         " M .gitignore",
         " M CMakeLists.txt",
         " M README.md",
+        " M benchmarks/handler_latency.cpp",
+        " D benchmarks/make_udp_server.py",
+        " M benchmarks/metadata.json",
+        " M benchmarks/results.csv",
+        " M benchmarks/results.md",
         " M benchmarks/roundtrip_latency.cpp",
-        " M benchmarks/run_roundtrip.py",
-        " M client/client.hpp",
+        " D benchmarks/udp_latency.cpp",
         " M project.py",
-        " M server.cpp",
-        " M tests/test_client_core.cpp",
-        " M tests/test_support.hpp",
-        "?? benchmarks/load_latency.cpp",
-        "?? benchmarks/run_load.py"
+        "?? benchmarks/make_benchmark_server.py",
+        "?? benchmarks/server_latency.cpp"
       ],
       "source_sha256": {
-        "server.cpp": "904282adfe4f70e4041a5873aff36bdca2c1b666d13832285d003c9803d3f124",
+        "server.cpp": "38d973bd5dc109d74bfc603aaafd269c958e43ed34ac7e7db6c38fe242943cd2",
         "benchmarks/load_latency.cpp": "3bd75b49f5d66b4cae166e7ca3fb499530d2a09d890726f28c177da9bbda3ba3",
-        "project.py": "bf4c29477a999400ce434a8ee9d7336f16d8d39fdf216809cd8ff67e6095121f",
-        "CMakeLists.txt": "cbfb971a900e45a094bbb749cad1bccd638a30089fe51e6ab51de4385799ac07",
+        "project.py": "d411449e341d92728a63243ab6a2db07092dac7c865762f568892243502fe783",
+        "CMakeLists.txt": "0d23376a17f98a6aaf5e7f9e04f63b00ed6552f09388b8fc209e59177236b5b2",
         "benchmarks/run_roundtrip.py": "69be29404cb7f894b6e595bd79296de003264aba508b22646ec73dce05a43237",
         "client/client.hpp": "132b89e69531a0448ddcfec76df6bf6c4d66c47597922c9942d0bd2755a3ee68",
         "benchmarks/run_load.py": "0e8a6b2a9d3dfd156da94f630e7a1a7a52a11cd7909a50f06878b33643bf3363"
@@ -218,55 +219,58 @@
         "cpu": "Apple M4",
         "logical_cpus": 10,
         "load_average": [
-          1.20751953125,
-          1.32861328125,
-          1.30712890625
+          1.1640625,
+          1.27001953125,
+          1.28173828125
         ],
         "memory_bytes": "17179869184",
-        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t99%; finishing charge; 0:18 remaining present: true",
+        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t88%; charging; 0:40 remaining present: true",
         "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded"
       },
       "measurement": "client.hpp: before each helper call to validated reply dispatch; closed-loop window",
-      "finished_utc": "2026-12-17T12:51:05.951207+00:00",
+      "finished_utc": "2026-12-17T21:41:23.303016+00:00",
       "environment_after": {
         "platform": "macOS-15.7.3-arm64-arm-64bit",
         "architecture": "arm64",
         "cpu": "Apple M4",
         "logical_cpus": 10,
         "load_average": [
-          2.46533203125,
-          1.607421875,
-          1.40771484375
+          1.79150390625,
+          1.40380859375,
+          1.32861328125
         ],
         "memory_bytes": "17179869184",
-        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t99%; finishing charge; 0:18 remaining present: true",
+        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t88%; charging; 0:40 remaining present: true",
         "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded"
       }
     },
-    "udp": {
-      "started_utc": "2026-12-17T20:52:08.853102+00:00",
+    "server": {
+      "started_utc": "2026-12-17T21:40:01.594422+00:00",
       "status": "success",
-      "commit": "25315d9914ba0fb2146f6e9dff8891c5b6db07c7",
+      "commit": "58c06e9832759bf5be08728b2b99c6ec9ec60b93",
       "working_tree": [
         " M .gitignore",
         " M CMakeLists.txt",
         " M README.md",
+        " M benchmarks/handler_latency.cpp",
+        " D benchmarks/make_udp_server.py",
         " M benchmarks/metadata.json",
         " M benchmarks/results.csv",
         " M benchmarks/results.md",
+        " M benchmarks/roundtrip_latency.cpp",
+        " D benchmarks/udp_latency.cpp",
         " M project.py",
-        " M server.cpp",
-        "?? benchmarks/make_udp_server.py",
-        "?? benchmarks/udp_latency.cpp"
+        "?? benchmarks/make_benchmark_server.py",
+        "?? benchmarks/server_latency.cpp"
       ],
       "source_sha256": {
         "server.cpp": "38d973bd5dc109d74bfc603aaafd269c958e43ed34ac7e7db6c38fe242943cd2",
-        "benchmarks/udp_latency.cpp": "c30b5231fc7b9a0edb5f23f49caffe0833cac9e3e0844bd9c3e921bf7365dda9",
-        "project.py": "8d188228f0c11a75fb4a9fe0f913d8292f93790ebf6ad5e2379e9742274a8e9d",
-        "CMakeLists.txt": "1746c07c846a4bd75a6ab0169849250529812f7213ab840c2713f9dfe0d7291e",
-        "benchmarks/make_udp_server.py": "d68988915c07465891d80e69e0f129c254bce1021e6c68f11a2896b42336c60f"
+        "benchmarks/server_latency.cpp": "589091fddb8d7b56336be72cf02b3e98ba70086ee963ac2b3ddf2315dc025503",
+        "project.py": "d411449e341d92728a63243ab6a2db07092dac7c865762f568892243502fe783",
+        "CMakeLists.txt": "0d23376a17f98a6aaf5e7f9e04f63b00ed6552f09388b8fc209e59177236b5b2",
+        "benchmarks/make_benchmark_server.py": "f5f0ee66adaff274ac9c0b7e415ebd969e0ecd0de1b9bb86c15d90a035f8f9af"
       },
-      "mode": "udp",
+      "mode": "server",
       "build": {
         "Boost_DIR": "/opt/homebrew/lib/cmake/Boost-1.90.0",
         "CMAKE_BUILD_TYPE": "Release",
@@ -296,38 +300,38 @@
         "cpu": "Apple M4",
         "logical_cpus": 10,
         "load_average": [
-          1.68701171875,
-          1.60888671875,
-          1.494140625
+          1.283203125,
+          1.30517578125,
+          1.29541015625
         ],
         "memory_bytes": "17179869184",
-        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t79%; charging; 1:18 remaining present: true",
+        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t88%; charging; 0:43 remaining present: true",
         "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded"
       },
-      "measurement": "live handler entry to first/last UDP send completion; client send to first/last subscriber receive; real sockets, dedicated server thread",
-      "udp": {
+      "measurement": "read callback entry to first/last relevant TCP/UDP send completion; paired subscriber delivery; real sockets, dedicated server thread",
+      "server": {
         "udp_receive_buffer_bytes": 786896,
-        "measured_announcements": 1111200,
+        "measured_announcements": 660600,
         "missing": 0,
         "duplicates": 0,
         "reordered": 0,
         "send_errors": 0,
-        "timestamp_reads_per_order": "handler entry plus first/last send callback",
+        "timestamp_reads_per_order": "read callback entry; first/last relevant TCP batch and UDP completion",
         "server_execution": "instrumented source copy; dedicated io_context thread; same process as receiver"
       },
-      "finished_utc": "2026-12-17T20:52:45.218664+00:00",
+      "finished_utc": "2026-12-17T21:40:25.386723+00:00",
       "environment_after": {
         "platform": "macOS-15.7.3-arm64-arm-64bit",
         "architecture": "arm64",
         "cpu": "Apple M4",
         "logical_cpus": 10,
         "load_average": [
-          1.5947265625,
-          1.58837890625,
-          1.4912109375
+          1.28173828125,
+          1.30078125,
+          1.29345703125
         ],
         "memory_bytes": "17179869184",
-        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t79%; charging; 1:24 remaining present: true",
+        "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=6881379)\t88%; charging; 0:43 remaining present: true",
         "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded"
       }
     }
