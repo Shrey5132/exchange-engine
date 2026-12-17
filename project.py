@@ -156,7 +156,7 @@ def record_benchmarks(mode=None, rows=None, metadata=None):
         metadata_path.write_text(json.dumps(recorded, indent=2) + "\n", encoding="utf-8")
 
     report = []
-    for category in ("handler", "roundtrip", "load"):
+    for category in ("handler", "roundtrip", "load", "udp"):
         selected = [row for row in combined if row["mode"] == category]
         if not selected:
             continue
@@ -205,7 +205,7 @@ def record_benchmarks(mode=None, rows=None, metadata=None):
     report_path.write_text(prefix + start + "\n\n" + "\n".join(report) + "\n" + end + suffix,
                            encoding="utf-8")
     # Retire the old generated reports after their data has been consolidated.
-    for category in ("handler", "roundtrip", "load"):
+    for category in ("handler", "roundtrip", "load", "udp"):
         (BUILD / "benchmarks" / category / "results.md").unlink(missing_ok=True)
 
 
@@ -215,6 +215,8 @@ def bench(args):
     sources = ["server.cpp", f"benchmarks/{target}.cpp", "project.py", "CMakeLists.txt"]
     if args.mode in ("roundtrip", "load"):
         sources.append("benchmarks/run_roundtrip.py")
+    if args.mode == "udp":
+        sources.append("benchmarks/make_udp_server.py")
     if args.mode == "load":
         sources += ["client/client.hpp", "benchmarks/run_load.py"]
     hashes = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in sources}
@@ -260,6 +262,8 @@ def bench(args):
                         if args.mode == "roundtrip" else
                         "client.hpp: before each helper call to validated reply dispatch; closed-loop window"
                         if args.mode == "load" else
+                        "live handler entry to first/last UDP send completion; client send to first/last subscriber receive; real sockets, dedicated server thread"
+                        if args.mode == "udp" else
                         "direct handle_msg call, including TCP/UDP initiation; completion excluded"),
     }
     metadata_path = output / "metadata.json"
@@ -273,6 +277,8 @@ def bench(args):
             raise RuntimeError("Sources changed during the run; discard these measurements.")
         with csv_path.open(newline="", encoding="utf-8") as file:
             rows = list(csv.DictReader(file))
+        if args.mode == "udp":
+            metadata["udp"] = json.loads((output / "details.json").read_text(encoding="utf-8"))
         metadata["status"] = "success"
     finally:
         if metadata["status"] == "running":
@@ -304,8 +310,8 @@ def main():
     tests.add_argument("suite", nargs="?", choices=list(TEST_FILES))
     tests.add_argument("case", nargs="?", help="Case name; test_ prefix is optional")
     tests.add_argument("--list", action="store_true", help="List cases without building")
-    benchmark = commands.add_parser("bench", help="Measure handler, roundtrip or multi-client load latency")
-    benchmark.add_argument("mode", nargs="?", choices=["handler", "roundtrip", "load"], default="handler")
+    benchmark = commands.add_parser("bench", help="Measure handler, roundtrip, multi-client load or UDP latency")
+    benchmark.add_argument("mode", nargs="?", choices=["handler", "roundtrip", "load", "udp"], default="handler")
     benchmark.add_argument("case", nargs="?", help="One workload; omitted means all")
     action = benchmark.add_mutually_exclusive_group()
     action.add_argument("--list", action="store_true", help="List workloads")

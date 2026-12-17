@@ -42,9 +42,19 @@ foreach(benchmark IN ITEMS handler_latency roundtrip_latency load_latency)
     target_link_libraries(${benchmark} PRIVATE project_options)
 endforeach()
 
+find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+set(UDP_BASELINE_SERVER "${CMAKE_CURRENT_BINARY_DIR}/udp_baseline_server.inc")
+add_custom_command(OUTPUT "${UDP_BASELINE_SERVER}"
+    COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/make_udp_server.py
+        ${CMAKE_CURRENT_SOURCE_DIR}/server.cpp "${UDP_BASELINE_SERVER}"
+    DEPENDS server.cpp benchmarks/make_udp_server.py
+    VERBATIM)
+add_executable(udp_latency benchmarks/udp_latency.cpp "${UDP_BASELINE_SERVER}")
+target_include_directories(udp_latency PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(udp_latency PRIVATE project_options)
+
 include(CTest)
 if(BUILD_TESTING)
-    find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
     add_executable(test_client_core tests/test_client_core.cpp)
     target_link_libraries(test_client_core PRIVATE project_options)
 
@@ -62,6 +72,9 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/run_load.py
         --server $<TARGET_FILE:server> --client $<TARGET_FILE:load_latency> --verify)
     set_tests_properties(load_benchmark_verify PROPERTIES RUN_SERIAL TRUE TIMEOUT 180)
+
+    add_test(NAME udp_benchmark_verify COMMAND udp_latency --verify)
+    set_tests_properties(udp_benchmark_verify PROPERTIES RUN_SERIAL TRUE TIMEOUT 180)
 
     foreach(name IN ITEMS matching cancel_replies announce)
         add_executable(test_${name} tests/test_${name}.cpp)

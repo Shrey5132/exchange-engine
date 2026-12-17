@@ -4,12 +4,13 @@ Full results for the latest successful run of each category. [Raw summaries](res
 
 ## Methodology and commands
 
-There are three complementary measurements of the same server:
+There are four complementary measurements of the same server:
 
 | Mode | Timed interval | Outside the timer |
 | --- | --- | --- |
 | `handler` | Direct `handle_msg()` call, including dispatch, validation, matching, settlement, queueing and first TCP/UDP send initiation | Input reception, socket completions, delivery, setup, output validation and cleanup |
 | `roundtrip` | Client clock immediately before `async_write` until the first/final complete-reply callback | Connection/login, request/read/deadline preparation, seeding, validation and cleanup |
+| `udp` | Live handler entry to first/last UDP send completion; client submission to first/last subscriber receipt | Authentication, book seeding, buffer/read/deadline preparation and validation |
 | `load` | Before each `client.hpp` buy/cancel helper call until its validated reply handler | Process startup, connection/login/deposit, warmup and sample-file output |
 
 The handler harness includes the real server with its `main` renamed and calls it outside `io.run()`. Executor-local behavior may differ from the live network callback. It receives and checks private replies, multicast announcements, settlement, queues and pool restoration after each sample. The roundtrip harness starts a separate real server, bypasses `client.hpp`, receives incoming-order replies in chunks of up to 64 frames, and concurrently reads the resting owner's fill stream. It waits for both streams and request-write completion between samples; it does not measure public UDP delivery. Missing expected replies, invalid fields, disconnections and timeouts fail the run.
@@ -20,6 +21,12 @@ All clients authenticate and warm up before a start barrier. Start signals are r
 
 This is a finite, closed-loop load test: slow responses reduce the submission rate. It does not measure latency at an independently prescribed arrival rate. Client processes share CPU and scheduling with the server, so saturation may reflect the load generators as well as the server. The harness supports up to 128 client processes and windows up to 1,000, subject to local process/file-descriptor limits. A fresh server is used for every case/repetition, and case order reverses on alternating repetitions.
 
+The UDP baseline runs an instrumented copy of `server.cpp` on a dedicated server event-loop thread in the same process as its measuring clients. CMake generates this copy under `build/`; production `server.cpp` is not edited. Hooks timestamp entry to the live request handler and the first/last UDP send-completion callbacks, with real TCP/UDP sockets and the original one-trade-per-datagram send loop. Only handler entry and first/last send callbacks read the server clock; each send callback also checks the sequence/count. These small instrumentation costs are included. A mutex/condition-variable handoff publishes completed observations after the final timestamp, outside the measured server interval. Results from this topology should be compared against future runs of the same harness, rather than directly subtracted from the separate-process roundtrip benchmark.
+
+The subscriber joins multicast before timing and uses the socket's default receive-buffer size, recorded in run metadata. Subscriber times run from immediately before the incoming order's TCP `async_write` to first/last UDP receive callback, timestamped before validation. The same measuring event loop concurrently receives both private fill streams; private first/last replies are recorded for context. No logging or allocation of per-frame records occurs inside the UDP receive callback. All callbacks include normal OS/executor scheduling; local UDP send completion does not imply delivery. First and last refer to the order's sequence range, and datagram fields, ordering and uniqueness are validated.
+
+Each sample waits for every expected announcement, both private streams, request-write completion and the server's final UDP completion before proceeding. A five-second timeout or any missing, duplicate, reordered or invalid announcement/send error fails the run; failures are not silently excluded from a successful latency summary. Successful metadata explicitly records zero anomalies. The 12 cases sweep 1/50/101/200/500/1,000 resting orders on each side. Per-order timing samples are saved in `build/benchmarks/udp/samples.csv`. No UDP batching, sender-thread offload or socket tuning is applied.
+
 The 39 handler workloads cover empty/populated-book placement; full/partial matches; sweeps of 10/50/101/200/500/1,000 orders; head/middle/tail/only-node cancellations; duplicate IDs; insufficient funds/shares; and account operations. The 16 roundtrip workloads cover both sides resting/cancelling and sweeps of 1/50/101/200/500/1,000 orders. For handler/roundtrip cases, both participants are connected and state is warm and repetitive; these measure isolated operations. All modes retain default TCP options.
 
 ```sh
@@ -28,6 +35,8 @@ python3 project.py bench roundtrip --verify
 python3 project.py bench handler buy_match_1 --samples 10000 --warmup 1000
 python3 project.py bench roundtrip buy_match_1000 --samples 100
 python3 project.py bench load --verify
+python3 project.py bench udp --verify
+python3 project.py bench udp
 python3 project.py bench load --samples 2000 --warmup 200
 python3 project.py bench load --clients 32,64 --window 16,64 --samples 2000 --warmup 200
 ```
@@ -36,6 +45,8 @@ The launcher waits five seconds after building, then writes `samples-summary.csv
 
 Run benchmarks without concurrent builds or tests, keep power and background activity comparable between runs, and inspect per-run variation before attributing small differences to code changes. The harness does not pin cores or control frequency, priority or power settings. Keep this report, the combined CSV/metadata and the representative README figures together when recording changes. A single-case run replaces its mode's recorded suite with that case; run without a case to restore full coverage.
 
+
+The UDP baseline contains 3,600 measured orders and 1,111,200 validated announcements across three repetitions of all 12 cases (100 samples and 10 warmups per case). No missing, duplicate, reordered or failed announcements occurred. AC power and no reported thermal/performance warnings were recorded before/after. The first one-match buy repetition has a higher median than the other two; its run range remains visible below. Longer sweeps were much more consistent. Clock-based server and subscriber intervals start at different points and must not be subtracted to infer network-only latency.
 
 ## Recorded results
 
@@ -198,5 +209,101 @@ Within each load run, percentiles pool individual requests across clients. Windo
 | 64 | 1 | 47,650 | 1,335.17 | 1,374.92 | 1,386.62 | 1,320.88–1,336.50 | 1,390.08 | 511.08 |
 | 64 | 16 | 242,073 | 3,998.50 | 5,756.79 | 6,014.88 | 3,447.12–4,096.25 | 7,902.21 | 446.04 |
 | 64 | 64 | 944,153 | 4,018.42 | 5,783.83 | 6,172.33 | 3,800.12–4,097.21 | 7,086.71 | 522.46 |
+
+### Udp
+
+Recorded 2026-12-17T20:52:08.853102+00:00 (UTC); status: success. 100 samples and 10 warmups per case, 3 repetitions.
+
+Host: Apple M4; macOS-15.7.3-arm64-arm-64bit; 10 logical CPUs. Power and thermal snapshots below are before / after the suite.
+
+```text
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=6881379)	79%; charging; 1:18 remaining present: true
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=6881379)	79%; charging; 1:24 remaining present: true
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+```
+
+Latencies are in µs. Each displayed statistic is the median of that statistic across runs. The range is the minimum–maximum per-run p50; percentiles are not pooled across runs.
+
+| Case | p50 | p95 | p99 | p50 range |
+| --- | ---: | ---: | ---: | --- |
+| buy_match_1_private_first | 60.04 | 68.17 | 68.92 | 59.42–119.21 |
+| buy_match_1_private_last | 60.04 | 68.17 | 68.92 | 59.42–119.21 |
+| buy_match_1_server_first_send | 48.75 | 54.38 | 55.17 | 48.33–63.38 |
+| buy_match_1_server_last_send | 48.75 | 54.38 | 55.17 | 48.33–63.38 |
+| buy_match_1_subscriber_first | 81.62 | 89.25 | 91.42 | 81.54–146.62 |
+| buy_match_1_subscriber_last | 81.62 | 89.25 | 91.42 | 81.54–146.62 |
+| buy_match_50_private_first | 59.67 | 65.54 | 67.33 | 56.58–61.54 |
+| buy_match_50_private_last | 116.54 | 123.38 | 126.88 | 116.17–117.04 |
+| buy_match_50_server_first_send | 78.83 | 83.12 | 85.12 | 77.79–79.46 |
+| buy_match_50_server_last_send | 1,276.79 | 1,299.50 | 1,307.54 | 1,276.29–1,280.04 |
+| buy_match_50_subscriber_first | 78.83 | 86.33 | 88.50 | 78.38–79.25 |
+| buy_match_50_subscriber_last | 1,300.50 | 1,322.88 | 1,332.96 | 1,298.29–1,303.71 |
+| buy_match_101_private_first | 59.12 | 66.21 | 69.08 | 58.67–59.92 |
+| buy_match_101_private_last | 129.83 | 136.83 | 139.42 | 128.67–132.17 |
+| buy_match_101_server_first_send | 78.42 | 83.54 | 84.33 | 77.00–79.62 |
+| buy_match_101_server_last_send | 2,517.54 | 2,555.38 | 2,592.88 | 2,507.12–2,534.17 |
+| buy_match_101_subscriber_first | 80.71 | 87.46 | 90.88 | 80.33–82.83 |
+| buy_match_101_subscriber_last | 2,542.25 | 2,581.75 | 2,667.21 | 2,532.33–2,560.00 |
+| buy_match_200_private_first | 56.75 | 64.83 | 68.12 | 55.58–59.38 |
+| buy_match_200_private_last | 154.17 | 159.54 | 163.50 | 152.08–154.33 |
+| buy_match_200_server_first_send | 80.46 | 84.21 | 85.38 | 80.33–81.08 |
+| buy_match_200_server_last_send | 4,962.88 | 4,993.71 | 4,995.17 | 4,901.50–4,970.50 |
+| buy_match_200_subscriber_first | 77.75 | 85.29 | 88.96 | 77.58–78.92 |
+| buy_match_200_subscriber_last | 4,984.29 | 5,013.46 | 5,014.71 | 4,925.29–4,993.71 |
+| buy_match_500_private_first | 56.88 | 64.42 | 68.00 | 55.38–57.21 |
+| buy_match_500_private_last | 208.75 | 219.08 | 220.92 | 208.08–209.17 |
+| buy_match_500_server_first_send | 89.50 | 96.38 | 100.12 | 88.67–90.08 |
+| buy_match_500_server_last_send | 12,326.50 | 12,374.96 | 12,520.29 | 12,308.62–12,346.33 |
+| buy_match_500_subscriber_first | 78.83 | 84.58 | 87.83 | 77.25–79.38 |
+| buy_match_500_subscriber_last | 12,348.58 | 12,396.54 | 12,545.33 | 12,335.71–12,368.83 |
+| buy_match_1000_private_first | 57.00 | 63.62 | 66.00 | 56.83–57.29 |
+| buy_match_1000_private_last | 314.12 | 325.42 | 328.46 | 312.92–315.12 |
+| buy_match_1000_server_first_send | 103.92 | 110.29 | 111.75 | 103.21–104.04 |
+| buy_match_1000_server_last_send | 24,593.08 | 24,671.42 | 24,691.62 | 24,519.12–24,595.12 |
+| buy_match_1000_subscriber_first | 79.04 | 85.17 | 87.50 | 78.38–80.12 |
+| buy_match_1000_subscriber_last | 24,615.38 | 24,693.54 | 24,714.88 | 24,545.33–24,616.50 |
+| sell_match_1_private_first | 60.04 | 66.58 | 68.42 | 59.79–60.17 |
+| sell_match_1_private_last | 60.04 | 66.58 | 68.42 | 59.79–60.17 |
+| sell_match_1_server_first_send | 48.62 | 55.50 | 55.83 | 48.25–48.71 |
+| sell_match_1_server_last_send | 48.62 | 55.50 | 55.83 | 48.25–48.71 |
+| sell_match_1_subscriber_first | 80.67 | 88.33 | 89.83 | 80.08–81.75 |
+| sell_match_1_subscriber_last | 80.67 | 88.33 | 89.83 | 80.08–81.75 |
+| sell_match_50_private_first | 58.00 | 64.58 | 66.42 | 56.71–60.83 |
+| sell_match_50_private_last | 116.12 | 121.83 | 125.29 | 116.08–116.21 |
+| sell_match_50_server_first_send | 78.50 | 81.92 | 82.12 | 78.38–78.58 |
+| sell_match_50_server_last_send | 1,275.92 | 1,289.88 | 1,295.79 | 1,272.29–1,281.21 |
+| sell_match_50_subscriber_first | 78.42 | 84.62 | 88.08 | 77.21–79.96 |
+| sell_match_50_subscriber_last | 1,298.04 | 1,313.75 | 1,319.38 | 1,295.96–1,304.75 |
+| sell_match_101_private_first | 58.71 | 63.67 | 66.75 | 57.29–58.71 |
+| sell_match_101_private_last | 130.12 | 134.92 | 137.08 | 126.92–130.42 |
+| sell_match_101_server_first_send | 77.79 | 82.08 | 82.62 | 76.08–77.92 |
+| sell_match_101_server_last_send | 2,517.46 | 2,544.46 | 2,550.50 | 2,516.58–2,523.04 |
+| sell_match_101_subscriber_first | 80.75 | 84.67 | 86.17 | 80.00–81.17 |
+| sell_match_101_subscriber_last | 2,540.33 | 2,572.38 | 2,579.12 | 2,539.92–2,547.54 |
+| sell_match_200_private_first | 55.17 | 64.21 | 70.71 | 55.00–56.04 |
+| sell_match_200_private_last | 152.42 | 159.54 | 161.62 | 152.38–153.04 |
+| sell_match_200_server_first_send | 79.79 | 83.42 | 86.38 | 79.67–79.79 |
+| sell_match_200_server_last_send | 4,949.88 | 4,990.88 | 4,998.62 | 4,931.96–4,965.46 |
+| sell_match_200_subscriber_first | 77.12 | 83.54 | 87.67 | 76.25–77.33 |
+| sell_match_200_subscriber_last | 4,972.12 | 5,014.25 | 5,021.54 | 4,954.58–4,986.92 |
+| sell_match_500_private_first | 55.46 | 62.67 | 65.83 | 55.42–56.50 |
+| sell_match_500_private_last | 208.96 | 216.67 | 218.25 | 208.42–208.96 |
+| sell_match_500_server_first_send | 89.00 | 94.38 | 96.92 | 88.92–89.50 |
+| sell_match_500_server_last_send | 12,324.96 | 12,369.38 | 12,503.71 | 12,255.17–12,349.92 |
+| sell_match_500_subscriber_first | 77.83 | 83.75 | 86.17 | 77.79–78.21 |
+| sell_match_500_subscriber_last | 12,347.42 | 12,392.92 | 12,524.54 | 12,278.08–12,371.21 |
+| sell_match_1000_private_first | 56.75 | 64.67 | 66.08 | 56.71–56.96 |
+| sell_match_1000_private_last | 313.58 | 323.25 | 326.00 | 313.21–314.08 |
+| sell_match_1000_server_first_send | 103.12 | 108.21 | 110.21 | 103.04–103.33 |
+| sell_match_1000_server_last_send | 24,633.62 | 24,692.96 | 24,761.25 | 24,600.33–24,656.21 |
+| sell_match_1000_subscriber_first | 78.58 | 84.46 | 86.42 | 78.33–78.67 |
+| sell_match_1000_subscriber_last | 24,655.33 | 24,714.25 | 24,788.88 | 24,620.96–24,676.08 |
 
 <!-- results:end -->

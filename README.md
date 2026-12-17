@@ -78,11 +78,11 @@ Every command accepts `-h` / `--help`. Square brackets denote optional arguments
 | `terminal [HOST [PORT]]` | Build and start the terminal; numeric IP, defaults `127.0.0.1 9000` |
 | `test [SUITE [CASE]]` | Build and run all tests, one suite, or one case |
 | `test [SUITE] --list` | List cases without compiling or starting sockets |
-| `bench [handler\|roundtrip\|load] [CASE]` | Build and measure all workloads or one named workload; default `handler` |
-| `bench [handler\|roundtrip\|load] --list` | Build and list workloads |
-| `bench [handler\|roundtrip\|load] [CASE] --verify` | Build and check workloads without publishing timings |
+| `bench [handler\|roundtrip\|load\|udp] [CASE]` | Build and measure all workloads or one named workload; default `handler` |
+| `bench [handler\|roundtrip\|load\|udp] --list` | Build and list workloads |
+| `bench [handler\|roundtrip\|load\|udp] [CASE] --verify` | Build and check workloads without publishing timings |
 
-Test suites: `matching`, `cancel_replies`, `announce`, `end_to_end`, `accept_reset`, `client`, `client_core`. Case names come from `--list`; their `test_` prefix is optional. Running `test` without a suite also verifies all three benchmark harnesses through CTest.
+Test suites: `matching`, `cancel_replies`, `announce`, `end_to_end`, `accept_reset`, `client`, `client_core`. Case names come from `--list`; their `test_` prefix is optional. Running `test` without a suite also verifies all four benchmark harnesses through CTest.
 
 ```sh
 python3 project.py test matching execution_cash_is_calculated_using_64_bits
@@ -243,7 +243,7 @@ Public UDP trades also use 16-byte frames: ignore bytes 0–3, read the 32-bit s
 
 ## Benchmarks
 
-Measured on **17 December 2026**, on an Apple M4 (16 GiB RAM), macOS 15.7.3, Release `-O3 -DNDEBUG`, on AC power. Values below are medians of three runs' p50s unless labelled p99. [Full results, methodology and commands](benchmarks/results.md) cover every workload, including both buy and sell sweeps.
+Handler, roundtrip and load measurements were recorded on **17 December 2026**, with the UDP baseline on **18 December 2026**, on an Apple M4 (16 GiB RAM), macOS 15.7.3, Release `-O3 -DNDEBUG`, on AC power. Values below are medians of three runs' p50s unless labelled p99. [Full results, methodology and commands](benchmarks/results.md) cover every workload, including both buy and sell sweeps.
 
 | Category | Representative workload | Result |
 | --- | --- | --- |
@@ -253,6 +253,8 @@ Measured on **17 December 2026**, on an Apple M4 (16 GiB RAM), macOS 15.7.3, Rel
 | Roundtrip | Match 1,000 orders: first private reply | 72.29 µs |
 | Multi-client load | 8 clients, 64 outstanding requests each | 876,500 requests/s; 488 µs p50, 789 µs p99 |
 | Multi-client load | 64 clients, 64 outstanding requests each | 944,153 requests/s; 4.02 ms p50, 6.17 ms p99 |
+| UDP server | 1,000-match buy: handler entry to last send completion | 24.59 ms |
+| UDP subscriber | 1,000-match buy: client submission to last announcement received | 24.62 ms |
 
 Handler timing excludes output completion; roundtrip timing ends in client receive callbacks and excludes public UDP reception. Load tests use the actual client to place/cancel buys, generate no trades, and share the host with the server. Their request rate depends on responses, so these figures are not an isolated server capacity measurement.
 
@@ -260,7 +262,10 @@ Handler timing excludes output completion; roundtrip timing ends in client recei
 python3 project.py bench handler
 python3 project.py bench roundtrip
 python3 project.py bench load --samples 2000 --warmup 200
+python3 project.py bench udp
 ```
+
+The UDP suite separately measures handler entry to send completion and client submission to subscriber receipt, including first/last announcements. It uses real sockets and an instrumented build-directory copy of the server on a dedicated event-loop thread. [Full UDP methodology and results](benchmarks/results.md#udp).
 
 The isolated suites used 100 samples and 10 warmups per case per run; the load matrix used 2,000 samples and 200 warmups per client. Isolated p99 estimates are coarse at that sample count. Run without competing builds/tests, keep power conditions comparable, and inspect per-run variation before attributing small differences to changes.
 
@@ -272,7 +277,7 @@ The isolated suites used 100 samples and 10 warmups per case per run; the load m
 - Numeric credentials are transmitted unencrypted, stored directly and echoed in registration/login replies. Deposits are trusted simulation inputs, not external transfers. The server-only multicast feed has no replay or loss recovery.
 - The protocol has no version or byte-order negotiation. C++ peers must share byte order; big-endian execution is not verified. Request IDs identify live orders per account/side, not replay-safe transactions: resending an already filled order can execute it again.
 - The client has one global session/feed and requires one thread per context. TCP connect is synchronous; transport failure has no dedicated application callback. The terminal reports a closed connection when a trading command is attempted.
-- Test coverage does not include exhaustive account/session/order-capacity socket tests, malformed-stream fuzzing, fixed-rate arrival load, or UDP delivery latency under competing clients.
+- Test coverage does not include exhaustive account/session/order-capacity socket tests, malformed-stream fuzzing, fixed-rate arrival load, or UDP delivery latency under competing clients. The UDP benchmark currently covers isolated sweeps.
 
 ## Improvements to test
 
@@ -281,7 +286,6 @@ Planned performance experiments:
 - Increase the TCP socket receive-buffer size and measure its effect.
 - Compare processing directly from TCP callbacks with an SPSC queue and a separate engine thread.
 - Tune TCP read/write batching under different loads.
-- Measure alternatives to the current circular buffers for outgoing messages.
 - Compare `std::unordered_map` with `absl::flat_hash_map` for account lookup and order lookup separately.
 - Identify and remove hot-path allocations, including those in queues, hash maps, and socket operations.
 - Measure the effects of struct packing on memory use and access speed.
@@ -306,10 +310,12 @@ client/terminal.cpp            Terminal parsing, decoding and display
 benchmarks/handler_latency.cpp Direct handler measurements
 benchmarks/roundtrip_latency.cpp Client-observed first/final reply measurements
 benchmarks/run_roundtrip.py    Server lifetime for network benchmarks
+benchmarks/udp_latency.cpp     UDP send-completion and subscriber latency
+benchmarks/make_udp_server.py  Instrument a build-directory server copy
 benchmarks/load_latency.cpp    One real-client load worker
 benchmarks/run_load.py         Multi-client barrier, samples and load summaries
 benchmarks/results.md         Full results and benchmark methodology
-benchmarks/results.csv        Current recorded dataset, all three modes
+benchmarks/results.csv        Current recorded dataset, all four modes
 benchmarks/metadata.json      Source, build and environment metadata
 tests/                        C++ fixtures, socket tests and launcher checks
 .github/workflows/ci.yml       Linux/macOS/Windows build and test workflow

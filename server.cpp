@@ -2,11 +2,9 @@
 improvements to test:
     - TCP read buffer increase size (via some option)
     - TCP acting as a buffer vs SPSC queue + engine thread
-    - batch read and writes
-    - std::deque vs boost::circular_buffer for write_buffers
     - std::unordered_map vs absl::flat_hash_map for user_id_to_account_idx
     - std::unordered_map vs absl::flat_hash_map for order_id_to_idx
-    - ensure no hot path memory allocations (stuff like deque, unordered_map and socket may be causing)
+    - ensure no hot path memory allocations (stuff like unordered_map and socket may be causing)
     - packing structs
     - one hash map for all price levels vs one hash map for each and every price level 
     (one overall hash map is probably better since orders are not distributed evenly among price levels, 
@@ -31,7 +29,6 @@ features left to add:
 #include <cstdint>
 #include <cstring>
 #include <iostream>
-#include <deque>
 #include <unordered_map>
 #include <vector>
 
