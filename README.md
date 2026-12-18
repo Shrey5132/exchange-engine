@@ -18,6 +18,11 @@ The intended direction is a terminal-based trading platform, with a protocol tha
 
 For this version, I also want performance work to be systematic: establish reproducible benchmarks, measure proposed optimisations, and document improvements and regressions rather than assume that a change is faster. Beyond performance, I want to explore additional order types, more complete execution and account reporting, and other features that make the engine a more capable trading system.
 
+## AI use disclosure
+
+AI assistance is used **only** for testing, documentation, benchmarks, idea generation, bug finding, and scripting.
+The code behind every hot path operation (all contained within server.cpp and client.hpp) is handwritten.
+
 ## Features
 
 - Price/time priority, with FIFO orders at each price.
